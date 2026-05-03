@@ -11,17 +11,24 @@
  *   6. Sigill transfers the escrowed cUSDC to observer
  *   7. Buyer decrypts AES key via FHE, pulls ciphertext from IPFS, recovers code
  */
+import { Encryptable } from "@cofhe/sdk";
+import { createCofheConfig, createCofheClient } from "@cofhe/sdk/node";
 import hre from "hardhat";
 import {
+  CoFheInUint64,
   cofhejs,
-  Encryptable,
+  // Encryptable,
   FheTypes,
   type AbstractProvider,
   type AbstractSigner,
 } from "cofhejs/node";
+
 import type { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/signers";
+
 import { TypedDataField } from "ethers";
+
 import { purchaseGiftCard, PRODUCT_MAP } from "./giftcard";
+
 import {
   generateAesKey,
   aesKeyToBigInt,
@@ -29,6 +36,7 @@ import {
   aesEncrypt,
   aesDecrypt,
 } from "./crypto";
+
 import { uploadToIpfs, fetchFromIpfs } from "./ipfs";
 
 function wrapSigner(signer: HardhatEthersSigner): {
@@ -68,7 +76,6 @@ async function initCofhe(signer: HardhatEthersSigner) {
   if (result.error) throw new Error(`cofhejs init failed: ${result.error}`);
   return result.data;
 }
-
 async function tryUnseal<T extends bigint>(
   handle: bigint,
   type: FheTypes,
@@ -88,12 +95,20 @@ async function tryUnseal<T extends bigint>(
 
 async function main() {
   const { ethers, network } = hre;
-  if (network.name !== "base-sepolia") {
+  // if (network.name !== "base-sepolia") {
+  //   throw new Error(
+  //     `This script runs on base-sepolia only (got: ${network.name})`,
+  //   );
+  // }
+
+  const SUPPORTED_NETWORKS = ["base-sepolia", "arb-sepolia", "eth-sepolia"];
+  if (!SUPPORTED_NETWORKS.includes(network.name)) {
     throw new Error(
-      `This script runs on base-sepolia only (got: ${network.name})`,
+      `This script runs on a CoFHE testnet (${SUPPORTED_NETWORKS.join(
+        ", ",
+      )}); got: ${network.name}`,
     );
   }
-
   const signers = await ethers.getSigners();
   if (signers.length < 2) {
     throw new Error(
@@ -132,7 +147,9 @@ async function main() {
   let buyerUsdcBalance = await usdc.balanceOf(buyer.address);
   if (buyerUsdcBalance < 50_000_000n) {
     console.log(
-      `  Buyer has ${Number(buyerUsdcBalance) / 1e6} USDC, minting 1000 from the mock...`,
+      `  Buyer has ${
+        Number(buyerUsdcBalance) / 1e6
+      } USDC, minting 1000 from the mock...`,
     );
     await (
       await (usdc.connect(buyer) as any).mint(buyer.address, 1000_000_000n)
@@ -192,9 +209,30 @@ async function main() {
   // ── 5. Buyer approves Sigill, then places order ───────
   console.log("⑤ Buyer approves Sigill to pull cUSDC (encrypted allowance)...");
   await initCofhe(buyer);
-  const [encApprove] = await hre.cofhe.expectResultSuccess(
-    cofhejs.encrypt([Encryptable.uint64(PAY_AMOUNT)] as const),
+  const encryptable = Encryptable.uint64(PAY_AMOUNT);
+
+  // console.log("encryptable :-", encryptable);
+
+  // const [encrypted] = await cofheClient
+  //   .encryptInputs([Encryptable.uint64(10n)])
+  //   .execute();
+
+  // console.log("encrypted methods 1 :-", encrypted);
+
+  const logState = (state: any) => {
+    console.log(`Log Encrypt State :: ${state}`);
+  };
+
+  let result: any = await cofhejs.encrypt(
+    [Encryptable.uint64(PAY_AMOUNT)],
+    logState,
   );
+  console.log("result from fhe docs methods :-", result);
+
+  const enc_amount = await cofhejs.encrypt([encryptable] as const);
+  console.log("encrypted amount", enc_amount);
+
+  const [encApprove] = await hre.cofhe.expectResultSuccess(enc_amount);
   await (
     await (cUSDC.connect(buyer) as any).approve(sigillAddress, encApprove)
   ).wait();
@@ -423,7 +461,9 @@ async function main() {
       )} ETH`,
     );
     console.log(
-      `  ordersCompleted         : ${await sigill.getOrderCompleted(observer.address)}`,
+      `  ordersCompleted         : ${await sigill.getOrderCompleted(
+        observer.address,
+      )}`,
     );
   }
 

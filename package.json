@@ -1,0 +1,19 @@
+{
+  "name": "boon",
+  "version": "1.0.0",
+  "description": "a gift or benefit, short and punchy",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/weshallsah/Boon.git"
+  },
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/weshallsah/Boon/issues"
+  },
+  "homepage": "https://github.com/weshallsah/Boon#readme"
+}

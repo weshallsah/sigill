@@ -38,7 +38,7 @@ const VAULT = "0x37DFfFfB73b4A7eE6584F1ea56bac618c29c6882";
 // are encrypted.
 const TRANSFER_TOPIC =
   "0x4853ae1b4d437c4255ac16cd3ceda3465975023f27cb141584cd9d44440fed82";
-// Base Sepolia public RPC caps eth_getLogs at 2000 blocks.
+// Public Ethereum Sepolia RPC caps eth_getLogs at 2000 blocks.
 const RPC_LOG_CHUNK = 2000;
 // Per-order platform fee assumption (cUSDC base units, 6 decimals).
 // Default = 25_000 = 0.025 USDC, which is 0.25% of a 10 USDC quote.
@@ -57,13 +57,13 @@ const PRICE_USDC = BigInt(args["price-usdc"] ?? 10);
 const SCAN_BLOCKS = BigInt(args["scan-blocks"] ?? 20_000);
 
 const deployments = JSON.parse(
-  readFileSync(join(here, "../deployments/base-sepolia.json"), "utf8"),
+  readFileSync(join(here, "../deployments/eth-sepolia.json"), "utf8"),
 );
 const SIGILL = deployments.Sigill;
 const CUSDC = deployments.ConfidentialERC20;
 
 const provider = new ethers.JsonRpcProvider(
-  process.env.BASE_SEPOLIA_RPC_URL || "https://sepolia.base.org",
+  process.env.SEPOLIA_RPC_URL || "https://ethereum-sepolia-rpc.publicnode.com",
 );
 
 const padAddr = (a) =>

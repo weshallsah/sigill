@@ -2,7 +2,7 @@
 	"name": "@sigill/contracts",
 	"version": "0.1.0",
 	"private": true,
-	"description": "Sigill — private checkout contracts (FHE on Base Sepolia)",
+	"description": "Sigill — private checkout contracts (FHE on Ethereum Sepolia, Zama FHEVM)",
 	"main": "index.ts",
 	"scripts": {
 		"compile": "hardhat compile",
@@ -14,9 +14,9 @@
 	},
 	"license": "MIT",
 	"devDependencies": {
-		"@cofhe/hardhat-plugin": "^0.6.0",
-		"@cofhe/mock-contracts": "^0.6.0",
-		"@zamaprotocol/cofhe-contracts": "^0.1.4",
+		"@fhevm/hardhat-plugin": "^0.4.2",
+		"@fhevm/mock-utils": "^0.4.2",
+		"@nomicfoundation/hardhat-chai-matchers": "^2.0.0",
 		"@nomicfoundation/hardhat-ethers": "^3.0.0",
 		"@nomicfoundation/hardhat-toolbox": "^5.0.0",
 		"@nomicfoundation/hardhat-verify": "^2.0.0",
@@ -25,14 +25,16 @@
 		"@typechain/hardhat": "^9.0.0",
 		"@types/node": ">=18.0.0",
 		"dotenv": "^16.4.7",
-		"ethers": "^6.13.5",
-		"hardhat": "^2.22.19",
+		"ethers": "^6.16.0",
+		"hardhat": "^2.28.6",
 		"rimraf": "^5.0.0",
 		"ts-node": ">=8.0.0",
 		"typechain": "^8.3.0",
 		"typescript": ">=4.5.0"
 	},
 	"dependencies": {
-		"@cofhe/sdk": "^0.6.0"
+		"@fhevm/solidity": "^0.11.1",
+		"@zama-fhe/relayer-sdk": "0.4.1",
+		"encrypted-types": "^0.0.4"
 	}
 }

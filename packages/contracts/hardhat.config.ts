@@ -1,7 +1,7 @@
 import { HardhatUserConfig } from "hardhat/config";
 import "@nomicfoundation/hardhat-toolbox";
 import "@nomicfoundation/hardhat-ethers";
-import "@cofhe/hardhat-plugin";
+import "@fhevm/hardhat-plugin";
 import * as dotenv from "dotenv";
 import "./tasks";
 
@@ -14,14 +14,16 @@ const accounts = [
 
 const config: HardhatUserConfig = {
   solidity: {
-    version: "0.8.25",
+    version: "0.8.27",
     settings: {
       evmVersion: "cancun",
       viaIR: true,
       optimizer: { enabled: true, runs: 200 },
+      // Exclude the metadata hash so Etherscan verification reproduces bytecode.
+      metadata: { bytecodeHash: "none" },
     },
   },
-  defaultNetwork: "base-sepolia",
+  defaultNetwork: "eth-sepolia",
   networks: {
     "arb-sepolia": {
       url:
@@ -29,13 +31,6 @@ const config: HardhatUserConfig = {
         "https://sepolia-rollup.arbitrum.io/rpc",
       accounts,
       chainId: 421614,
-      gasMultiplier: 1.2,
-      timeout: 60000,
-    },
-    "base-sepolia": {
-      url: process.env.BASE_SEPOLIA_RPC_URL || "https://sepolia.base.org",
-      accounts,
-      chainId: 84532,
       gasMultiplier: 1.2,
       timeout: 60000,
     },
@@ -50,7 +45,9 @@ const config: HardhatUserConfig = {
     },
   },
   etherscan: {
-    apiKey: process.env.BASESCAN_API_KEY || "",
+    apiKey: {
+      sepolia: process.env.ETHERSCAN_API_KEY || "",
+    },
   },
 };
 

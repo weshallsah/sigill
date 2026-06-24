@@ -12,7 +12,7 @@ task('deploy-sigill', 'Deploy ConfidentialERC20 (cUSDC) + Sigill').setAction(
 		const usdcAddress = process.env.USDC_ADDRESS
 		if (!usdcAddress) {
 			throw new Error(
-				'USDC_ADDRESS env var required. Circle USDC on Base Sepolia: 0x036CbD53842c5426634e7929541eC2318f3dCF7e'
+				'USDC_ADDRESS env var required. Circle USDC on Ethereum Sepolia: 0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238 (or deploy MockUSDC via `hardhat deploy-usdc`)'
 			)
 		}
 		console.log(`Using USDC at ${usdcAddress}`)

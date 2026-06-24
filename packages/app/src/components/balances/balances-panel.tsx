@@ -20,8 +20,6 @@ import {
   RefreshCw,
 } from "lucide-react";
 
-import { Encryptable, FheTypes, assertCorrectEncryptedItemInput } from "@cofhe/sdk";
-
 import { addresses, cUSDCAbi, usdcAbi } from "@/lib/contracts";
 import { CUsdcIcon, UsdcIcon } from "@/components/icons";
 import { Spinner } from "@/components/spinner";
@@ -138,16 +136,13 @@ export function BalancesPanel() {
       let value: bigint | null = null;
       for (let i = 0; i < 10; i++) {
         try {
-          const result = await client
-            .decryptForView(handle, FheTypes.Uint64)
-            .withPermit()
-            .execute();
+          const result = await client.decryptHandle(handle, addresses.cUSDC);
           if (result !== undefined && result !== null) {
-            value = result as bigint;
+            value = result;
             break;
           }
         } catch {
-          // CoFHE returns 404 / "not yet decrypted" while the threshold network
+          // The relayer returns "not yet decrypted" while the threshold network
           // is still processing — swallow and retry.
         }
         await new Promise((r) => setTimeout(r, 2500));
@@ -290,12 +285,12 @@ export function BalancesPanel() {
       let sealedBalance: bigint | null = null;
       for (let i = 0; i < 10; i++) {
         try {
-          const result = await client
-            .decryptForView(latestHandle, FheTypes.Uint64)
-            .withPermit()
-            .execute();
+          const result = await client.decryptHandle(
+            latestHandle,
+            addresses.cUSDC,
+          );
           if (result !== undefined && result !== null) {
-            sealedBalance = result as bigint;
+            sealedBalance = result;
             break;
           }
         } catch {
@@ -306,12 +301,12 @@ export function BalancesPanel() {
       if (sealedBalance === null) throw new Error("Could not read sealed balance — retry");
       if (sealedBalance === 0n) throw new Error("Sealed balance is 0 — nothing to unwrap");
 
-      // 1) Encrypt the full sealed balance for requestUnwrap.
+      // 1) Encrypt the full sealed balance for requestUnwrap, bound to (cUSDC, buyer).
       toast.message(`Encrypting ${formatUsdc(sealedBalance, 2)} cUSDC`);
-      const [encAmount] = await client
-        .encryptInputs([Encryptable.uint64(sealedBalance)])
-        .execute();
-      assertCorrectEncryptedItemInput(encAmount);
+      const unwrapInput = await client.encryptAmounts(addresses.cUSDC, [
+        sealedBalance,
+      ]);
+      const [encAmount] = unwrapInput.handles;
 
       // 2) Submit requestUnwrap; capture the debit handle from the event so
       //    we don't have to re-read pendingUnwraps (replica lag hits hard
@@ -321,7 +316,7 @@ export function BalancesPanel() {
         address: addresses.cUSDC,
         abi: cUSDCAbi,
         functionName: "requestUnwrap" as const,
-        args: [encAmount] as const,
+        args: [encAmount, unwrapInput.inputProof] as const,
         account: walletClient.account!,
       };
       const reqGas = await simulateAndGetGas(
@@ -365,12 +360,12 @@ export function BalancesPanel() {
       let plain: bigint | null = null;
       for (let i = 0; i < 10; i++) {
         try {
-          const result = await client
-            .decryptForView(debitHandle, FheTypes.Uint64)
-            .withPermit()
-            .execute();
+          const result = await client.decryptHandle(
+            debitHandle,
+            addresses.cUSDC,
+          );
           if (result !== undefined && result !== null) {
-            plain = result as bigint;
+            plain = result;
             break;
           }
         } catch {
@@ -432,7 +427,7 @@ export function BalancesPanel() {
     }
   }
 
-  // Manual refresh with a short retry loop — Base Sepolia replicas lag for a
+  // Manual refresh with a short retry loop — Ethereum Sepolia replicas lag for a
   // few seconds after a state change, so a single refetch often returns the
   // same cached value. We poll up to ~6s until the data changes, then give
   // up (the balance may genuinely not have moved).
@@ -465,19 +460,16 @@ export function BalancesPanel() {
         await new Promise((r) => setTimeout(r, 1500));
       }
       // 2) Auto-unhide: decrypt the new handle so `****` flips to the real
-      //    number. This will prompt a wallet signature if the cofhe client
-      //    hasn't issued a self-permit for this session yet.
+      //    number. This will prompt a wallet signature if the relayer client
+      //    hasn't issued a user-decrypt authorization for this session yet.
       if (!latest || latest === 0n || !publicClient || !walletClient) return;
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const client = await ensureCofheConnected(publicClient as any, walletClient);
       for (let i = 0; i < 10; i++) {
         try {
-          const result = await client
-            .decryptForView(latest, FheTypes.Uint64)
-            .withPermit()
-            .execute();
+          const result = await client.decryptHandle(latest, addresses.cUSDC);
           if (result !== undefined && result !== null) {
-            setRevealed({ handle: latest, value: result as bigint });
+            setRevealed({ handle: latest, value: result });
             return;
           }
         } catch {

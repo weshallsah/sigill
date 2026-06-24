@@ -7,20 +7,29 @@
  *   • registerObserver(fees) now takes an explicit flat-fee param (plaintext).
  *   • Quote flow:
  *       1. quoteOrder(productId, observer, amountUsdc) → OrderQuoted event
- *       2. Buyer unseals expectedTotalHandle (amount + observerFee + 0.25% platform fee)
+ *       2. Buyer decrypts expectedTotalHandle (amount + observerFee + 0.25% platform fee)
  *       3. Buyer approves cUSDC for exactly that plaintext amount (re-encrypted)
  *       4. confirmOrder(pendingId)          → orderId
  *   • fulfillOrder auto-splits: observer gets (paid - platformFee), vault gets platformFee.
- *   • Uses @cofhe/sdk v0.5+ (HardhatSignerAdapter / decryptForView) — same as v2.
+ *
+ * Runs under @fhevm/hardhat-plugin (the hardhat `fhevm` object):
+ *   - one fhevm.initializeCLIApi() bootstraps the relayer on a live network.
+ *   - fhevm.createEncryptedInput(contractAddress, userAddress).addXX(v).encrypt()
+ *       → { handles, inputProof }; the proof is passed alongside each handle.
+ *   - fhevm.userDecryptEuint(FhevmType.euintXX, handleBytes32, contractAddress, signer)
+ *       reads a handle the signer holds ACL on (Sigill for order/quote handles,
+ *       cUSDC for balance/allowance/unwrap handles).
+ *   Encrypted inputs are bound to (contractAddress, userAddress): the tx sender
+ *   must equal the userAddress used at encryption time. quoteOrder encrypts
+ *   against (sigill, buyer); cUSDC.approve against (cUSDC, buyer); fulfillOrder's
+ *   AES key + requestUnwrap amount against (sigill/cUSDC, observer).
  *
  * Usage:
- *   npx hardhat run scripts/e2e-cusdc-v3.ts --network base-sepolia
+ *   npx hardhat run scripts/e2e-cusdc-v3.ts --network eth-sepolia
  */
 import hre from "hardhat";
-import { Encryptable, FheTypes, type CofheClient } from "@cofhe/sdk";
-import { createCofheConfig, createCofheClient } from "@cofhe/sdk/node";
-import { HardhatSignerAdapter } from "@cofhe/sdk/adapters";
-import { chains } from "@cofhe/sdk/chains";
+import { FhevmType } from "@fhevm/hardhat-plugin";
+import type { FhevmTypeEuint } from "@fhevm/hardhat-plugin";
 
 import type { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/signers";
 
@@ -34,16 +43,14 @@ import {
 } from "./crypto";
 import { uploadToIpfs, fetchFromIpfs } from "./ipfs";
 
-const NETWORK_TO_CHAIN: Record<string, (typeof chains)[keyof typeof chains]> = {
-  "eth-sepolia": chains.sepolia,
-  "arb-sepolia": chains.arbSepolia,
-  "base-sepolia": chains.baseSepolia,
+const SUPPORTED_NETWORKS: Record<string, number> = {
+  "eth-sepolia": 11155111,
+  "arb-sepolia": 421614,
 };
 
 const NETWORK_TO_EXPLORER: Record<string, string> = {
   "eth-sepolia": "https://sepolia.etherscan.io",
   "arb-sepolia": "https://sepolia.arbiscan.io",
-  "base-sepolia": "https://sepolia.basescan.org",
 };
 
 // Product #1 — $10 gift card, 6-decimal USDC base units.
@@ -54,30 +61,59 @@ const PLATFORM_FEE_NUM = 25n; // 25/10000 = 0.25%
 const EXPECTED_PLATFORM_FEE = (PRODUCT_PRICE_USDC * PLATFORM_FEE_NUM) / 10000n; // 25_000
 const EXPECTED_TOTAL = PRODUCT_PRICE_USDC + OBSERVER_FEE + EXPECTED_PLATFORM_FEE; // 10_025_000
 
-let client: CofheClient;
-
-async function connect(signer: HardhatEthersSigner) {
-  const { publicClient, walletClient } = await HardhatSignerAdapter(signer);
-  await client.connect(publicClient, walletClient);
-  await client.permits.getOrCreateSelfPermit();
+// Contract handles are emitted/returned as uint256 (the .sol does
+// `uint256(euintXX.unwrap(h))`). userDecryptEuint needs a bytes32; cUSDC
+// balance/allowance reads already return bytes32 hex via typechain. Normalise.
+function toBytes32(handle: bigint | string): string {
+  if (typeof handle === "string") {
+    return hre.ethers.zeroPadValue(handle, 32);
+  }
+  return "0x" + handle.toString(16).padStart(64, "0");
 }
 
-async function tryDecrypt<U extends FheTypes>(
-  handle: bigint,
-  utype: U,
+// Decrypt a euint64 handle for `signer`. `contractAddress` is the contract that
+// called FHE.allow on the handle for `signer` (Sigill for order/quote handles,
+// cUSDC for balance/allowance handles).
+async function tryUserDecrypt64(
+  contractAddress: string,
+  signer: HardhatEthersSigner,
+  handle: bigint | string,
   tries = 10,
   delayMs = 5000,
-): Promise<bigint | boolean | string | null> {
+): Promise<bigint | null> {
+  return tryUserDecrypt(FhevmType.euint64, contractAddress, signer, handle, tries, delayMs);
+}
+
+async function tryUserDecrypt128(
+  contractAddress: string,
+  signer: HardhatEthersSigner,
+  handle: bigint | string,
+  tries = 10,
+  delayMs = 5000,
+): Promise<bigint | null> {
+  return tryUserDecrypt(FhevmType.euint128, contractAddress, signer, handle, tries, delayMs);
+}
+
+async function tryUserDecrypt(
+  fhevmType: FhevmTypeEuint,
+  contractAddress: string,
+  signer: HardhatEthersSigner,
+  handle: bigint | string,
+  tries: number,
+  delayMs: number,
+): Promise<bigint | null> {
   for (let i = 1; i <= tries; i++) {
     try {
-      const result = await client
-        .decryptForView(handle, utype)
-        .withPermit()
-        .execute();
-      if (result !== undefined && result !== null) return result as any;
+      const result = await hre.fhevm.userDecryptEuint(
+        fhevmType,
+        toBytes32(handle),
+        contractAddress,
+        signer,
+      );
+      if (result !== undefined && result !== null) return BigInt(result);
     } catch (err) {
       if (i === tries) {
-        console.log(`  decryptForView failed after ${tries} tries:`, err);
+        console.log(`  userDecrypt failed after ${tries} tries:`, err);
       }
     }
     if (i < tries) {
@@ -89,20 +125,20 @@ async function tryDecrypt<U extends FheTypes>(
 }
 
 async function main() {
-  const { ethers, network } = hre;
+  const { ethers, fhevm, network } = hre;
 
-  const cofheChain = NETWORK_TO_CHAIN[network.name];
-  if (!cofheChain) {
+  const chainId = SUPPORTED_NETWORKS[network.name];
+  if (chainId === undefined) {
     throw new Error(
-      `This script runs on a CoFHE testnet (${Object.keys(NETWORK_TO_CHAIN).join(", ")}); got: ${network.name}`,
+      `This script runs on a Zama FHEVM testnet (${Object.keys(SUPPORTED_NETWORKS).join(", ")}); got: ${network.name}`,
     );
   }
 
   const explorer = NETWORK_TO_EXPLORER[network.name];
   const txLink = (hash: string) => `  ${explorer}/tx/${hash}`;
 
-  const config = createCofheConfig({ supportedChains: [cofheChain] });
-  client = createCofheClient(config);
+  // Required once before any FHE op on a live network (relayer bootstrap).
+  await fhevm.initializeCLIApi();
 
   const signers = await ethers.getSigners();
   if (signers.length < 2) {
@@ -116,7 +152,7 @@ async function main() {
   console.log("╔══════════════════════════════════════════════╗");
   console.log("║  Sigill — cUSDC E2E Flow v3 (quote-confirm)  ║");
   console.log("╚══════════════════════════════════════════════╝");
-  console.log(`Network : ${network.name} (${cofheChain.id})`);
+  console.log(`Network : ${network.name} (${chainId})`);
   console.log(`Buyer   : ${buyer.address}`);
   console.log(`Observer: ${observer.address}\n`);
 
@@ -202,26 +238,26 @@ async function main() {
   console.log("  Wrapped\n");
 
   // ── 6. Quote order — contract computes encrypted total ─
-  //      quoteOrder now takes InEuint64 for both productId and amount so
-  //      neither value appears in calldata as plaintext. The buyer encrypts
-  //      both client-side (signed for msg.sender) and the contract verifies
-  //      via FHE.asEuint64 before doing the encrypted arithmetic.
+  //      quoteOrder takes externalEuint64 for both productId and amount under a
+  //      single inputProof so neither value appears in calldata as plaintext.
+  //      The buyer encrypts both client-side (bound to the Sigill contract +
+  //      their own address) and the contract verifies via FHE.fromExternal
+  //      before doing the encrypted arithmetic.
   console.log(`⑥ Buyer encrypts productId + amount client-side...`);
-  await connect(buyer);
-  const [encProductIdQuote, encAmountQuote] = await client
-    .encryptInputs([
-      Encryptable.uint64(PRODUCT_ID),
-      Encryptable.uint64(PRODUCT_PRICE_USDC),
-    ])
-    .execute();
-  console.log(`  productId handle: ${encProductIdQuote.ctHash}`);
-  console.log(`  amount    handle: ${encAmountQuote.ctHash}\n`);
+  const encQuote = await fhevm
+    .createEncryptedInput(sigillAddress, buyer.address)
+    .add64(PRODUCT_ID)
+    .add64(PRODUCT_PRICE_USDC)
+    .encrypt();
+  console.log(`  productId handle: ${ethers.hexlify(encQuote.handles[0])}`);
+  console.log(`  amount    handle: ${ethers.hexlify(encQuote.handles[1])}\n`);
 
   console.log(`⑥a Buyer requests quote via observer ${observer.address}...`);
   const quoteTx = await (sigill.connect(buyer) as any).quoteOrder(
-    encProductIdQuote,
+    encQuote.handles[0],
     observer.address,
-    encAmountQuote,
+    encQuote.handles[1],
+    encQuote.inputProof,
   );
   const quoteReceipt = await quoteTx.wait();
   console.log(`  quoteOrder tx: ${quoteTx.hash}`);
@@ -250,18 +286,13 @@ async function main() {
   console.log(`  pendingId: ${pendingId}`);
   console.log(`  expectedTotalHandle: ${expectedTotalHandle} (opaque FHE handle)\n`);
 
-  // ── 7. Buyer unseals the quoted total ─────────────────
+  // ── 7. Buyer decrypts the quoted total ────────────────
   //      Buyer has ACL on the total handle (set in _quoteOrder).
-  //      Off-chain unseal gives them the plaintext amount to approve.
-  console.log("⑦ Buyer unsealing quoted total...");
-  await connect(buyer);
-
-  const quotedTotal = (await tryDecrypt(
-    expectedTotalHandle,
-    FheTypes.Uint64,
-  )) as bigint | null;
+  //      Off-chain user-decrypt gives them the plaintext amount to approve.
+  console.log("⑦ Buyer decrypting quoted total...");
+  const quotedTotal = await tryUserDecrypt64(sigillAddress, buyer, expectedTotalHandle);
   if (quotedTotal === null) {
-    throw new Error("Failed to unseal quoted total — FHE network delay?");
+    throw new Error("Failed to decrypt quoted total — FHE network delay?");
   }
   console.log(`  Quoted total: ${Number(quotedTotal) / 1e6} USDC`);
   console.log(`  Expected    : ${Number(EXPECTED_TOTAL) / 1e6} USDC`);
@@ -273,19 +304,20 @@ async function main() {
   console.log();
 
   // ── 8. Buyer approves cUSDC for exactly the quoted total ─
-  //      The buyer re-encrypts the unsealed plaintext as an InEuint64 so
-  //      the contract can verify via FHE.eq in confirmOrder. The buyer
-  //      cannot tamper — any deviance results in a silent refund.
+  //      The buyer re-encrypts the decrypted plaintext as an externalEuint64 so
+  //      the contract can verify via FHE.eq in confirmOrder. The buyer cannot
+  //      tamper — any deviance results in a silent refund.
   console.log("⑧ Buyer approves cUSDC for exactly the quoted total (encrypted)...");
-  const [encApprove] = await client
-    .encryptInputs([Encryptable.uint64(quotedTotal)])
-    .execute();
+  const encApprove = await fhevm
+    .createEncryptedInput(cUSDCAddress, buyer.address)
+    .add64(quotedTotal)
+    .encrypt();
 
-  // Must use selector for the InEuint64 overload (not the euint64 overload).
+  // Use the externalEuint64 overload (not the existing-handle euint64 overload).
   const approveTx = await (
     await (cUSDC.connect(buyer) as any)[
-      "approve(address,(uint256,uint8,uint8,bytes))"
-    ](sigillAddress, encApprove)
+      "approve(address,bytes32,bytes)"
+    ](sigillAddress, encApprove.handles[0], encApprove.inputProof)
   ).wait();
   console.log(`  Approved ${Number(quotedTotal) / 1e6} USDC (encrypted)`);
   console.log(txLink(approveTx.hash));
@@ -349,16 +381,9 @@ async function main() {
 
   // ── 10. Observer decrypts productId + encPaid ─────────
   console.log("⑩ Observer decrypting order details...");
-  await connect(observer);
 
-  const pid = (await tryDecrypt(
-    orderData.encProductId,
-    FheTypes.Uint64,
-  )) as bigint | null;
-  const paid = (await tryDecrypt(
-    orderData.encPaid,
-    FheTypes.Uint64,
-  )) as bigint | null;
+  const pid = await tryUserDecrypt64(sigillAddress, observer, BigInt(orderData.encProductId));
+  const paid = await tryUserDecrypt64(sigillAddress, observer, BigInt(orderData.encPaid));
 
   if (pid === null || paid === null) {
     throw new Error("Failed to decrypt product/paid — FHE network delay?");
@@ -418,17 +443,19 @@ async function main() {
   console.log(`  IPFS CID: ${ipfsCid}`);
 
   const aesKeyBigInt = aesKeyToBigInt(aesKey);
-  const [encAesKey] = await client
-    .encryptInputs([Encryptable.uint128(aesKeyBigInt)])
-    .execute();
+  const encAesKey = await fhevm
+    .createEncryptedInput(sigillAddress, observer.address)
+    .add128(aesKeyBigInt)
+    .encrypt();
 
   // ── 12. Observer fulfills — fee split happens here ─────
   //      fulfillOrder: observer gets (encPaid - platformFee) transferred;
-  //      platformFee goes to PROTOCOL_VALUT. Both happen FHE-silently.
+  //      platformFee goes to PROTOCOL_VAULT. Both happen FHE-silently.
   console.log("\n⑫ Observer fulfills order (fee split to observer + protocol vault)...");
   const fulfillTx = await (sigill.connect(observer) as any).fulfillOrder(
     orderId,
-    encAesKey,
+    encAesKey.handles[0],
+    encAesKey.inputProof,
     ipfsCid,
   );
   await fulfillTx.wait();
@@ -443,24 +470,24 @@ async function main() {
 
   // ── 13. Buyer decrypts gift-card code ─────────────────
   console.log("⑬ Buyer decrypting gift card code...");
-  await connect(buyer);
 
   // Wait for the RPC replica to reflect fulfillOrder (same lag guard as step ⑨).
   let finalOrder: any;
   for (let i = 1; i <= 10; i++) {
     finalOrder = await sigill.getOrder(orderId);
-    if (finalOrder.encAesKey !== 0n) break;
+    if (BigInt(finalOrder.encAesKey) !== 0n) break;
     console.log(`  RPC replica catching up... (${i}/10)`);
     await new Promise((r) => setTimeout(r, 2000));
   }
-  if (finalOrder.encAesKey === 0n) {
+  if (BigInt(finalOrder.encAesKey) === 0n) {
     throw new Error("encAesKey still 0 after 20s — fulfillOrder may not have propagated");
   }
 
-  const aesKeyValue = (await tryDecrypt(
-    finalOrder.encAesKey,
-    FheTypes.Uint128,
-  )) as bigint | null;
+  const aesKeyValue = await tryUserDecrypt128(
+    sigillAddress,
+    buyer,
+    BigInt(finalOrder.encAesKey),
+  );
   if (aesKeyValue === null) {
     console.log("\n  FHE network still processing — retry later.");
     console.log(`  IPFS CID: ${finalOrder.ipfsCid}`);
@@ -478,19 +505,20 @@ async function main() {
 
   // ── 14. Observer unwraps cUSDC → plaintext USDC ───────
   console.log("\n⑭ Observer unwrapping cUSDC payment → USDC...");
-  await connect(observer);
 
   const observerUsdcBefore = await usdc.balanceOf(observer.address);
   console.log(`  Observer USDC before: ${Number(observerUsdcBefore) / 1e6}`);
 
   // Observer's cUSDC balance = paid - platformFee; request unwrap of that.
   const observerCut = paid - EXPECTED_PLATFORM_FEE;
-  const [encUnwrapAmount] = await client
-    .encryptInputs([Encryptable.uint64(observerCut)])
-    .execute();
+  const encUnwrapAmount = await fhevm
+    .createEncryptedInput(cUSDCAddress, observer.address)
+    .add64(observerCut)
+    .encrypt();
 
   const requestTx = await (cUSDC.connect(observer) as any).requestUnwrap(
-    encUnwrapAmount,
+    encUnwrapAmount.handles[0],
+    encUnwrapAmount.inputProof,
   );
   const requestReceipt = await requestTx.wait();
   console.log(`  requestUnwrap tx: ${requestTx.hash}`);
@@ -516,9 +544,8 @@ async function main() {
   const debitHandle = BigInt(unwrapArgs.encAmountHandle);
   console.log(`  Unwrap #${unwrapId} requested, decrypting debit handle...`);
 
-  const debitPlain = (await tryDecrypt(debitHandle, FheTypes.Uint64)) as
-    | bigint
-    | null;
+  // The debit handle is allowThis'd by cUSDC and FHE.allow'd to the observer.
+  const debitPlain = await tryUserDecrypt64(cUSDCAddress, observer, debitHandle);
   if (debitPlain === null) {
     console.log(
       "\n  FHE network still processing — retry claimUnwrap later with the decrypted value.",

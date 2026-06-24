@@ -19,5 +19,10 @@
     "node": ">=20",
     "pnpm": ">=9"
   },
-  "packageManager": "pnpm@9.12.3"
+  "packageManager": "pnpm@9.12.3",
+  "pnpm": {
+    "overrides": {
+      "@zama-fhe/relayer-sdk": "0.4.1"
+    }
+  }
 }

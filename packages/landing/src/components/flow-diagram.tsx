@@ -1,7 +1,6 @@
 "use client";
 
 import { motion, useInView } from "framer-motion";
-import Image from "next/image";
 import { useRef } from "react";
 
 import { SigillWordmark } from "./icons";
@@ -17,7 +16,7 @@ const ease = [0.165, 0.84, 0.44, 1] as const;
            a shorter portrait SVG. Same metaphor, no microscopic text.
 
    The seal box itself carries two labels — "Sigill" on top, a hairline
-   rule, then "Zama CoFHE" beneath. Makes Zama's role explicit:
+   rule, then "Zama FHEVM" beneath. Makes Zama's role explicit:
    it is the encryption engine Sigill is built on.
    ────────────────────────────────────────────────────────────── */
 
@@ -28,10 +27,10 @@ const INPUTS = [
 ] as const;
 
 const OUTPUTS = [
-  { label: "Base Sepolia", caption: "Opaque handles only" },
+  { label: "Ethereum Sepolia", caption: "Opaque handles only" },
   { label: "Observer", caption: "Decrypts product ID + paid amount" },
   { label: "IPFS", caption: "AES ciphertext, gibberish on its own" },
-  { label: "Your wallet", caption: "Unseals the AES key, reads the code" },
+  { label: "Your wallet", caption: "User decryption (EIP-712) of AES key, reads the code" },
 ] as const;
 
 export function FlowDiagram() {
@@ -57,7 +56,7 @@ export function FlowDiagram() {
           </h2>
           <p className="mt-6 max-w-md text-[15px] leading-[1.6] text-foreground/60">
             Three inputs meet the seal. Four destinations get only what
-            they need. The encryption itself runs on Zama CoFHE, the
+            they need. The encryption itself runs on Zama FHEVM, the
             engine inside the seal.
           </p>
         </motion.div>
@@ -111,7 +110,7 @@ function DesktopDiagram({ inView }: { inView: boolean }) {
       preserveAspectRatio="xMidYMid meet"
       className="w-full h-auto"
       role="img"
-      aria-label="Plaintext inputs converge through the Sigill seal, powered by Zama CoFHE, and emerge as ciphertext destinations."
+      aria-label="Plaintext inputs converge through the Sigill seal, powered by Zama FHEVM, and emerge as ciphertext destinations."
     >
       <defs>
         <linearGradient id="line-in" x1="0%" y1="0%" x2="100%" y2="0%">
@@ -240,7 +239,7 @@ function SideBox({
         rx="12"
       />
       {/* Meta · Label · Caption stacked. Captions can be long (e.g.
-          "Unseals the AES key, reads the code") so they need their
+          "User decryption (EIP-712) of AES key, reads the code") so they need their
           own line, not the right-side of the label row. */}
       <text
         x={x + 20}
@@ -277,7 +276,7 @@ function SideBox({
   );
 }
 
-/* Seal box with the Σ mark and a Zama-CoFHE engine sub-section. */
+/* Seal box with the Σ mark and a Zama FHEVM engine sub-section. */
 function SealBox() {
   const x = HUB_LEFT;
   const w = HUB_RIGHT - HUB_LEFT;
@@ -330,9 +329,9 @@ function SealBox() {
       >
         sigill
       </text>
-      {/* Hairline that splits Sigill (app layer) from Zama CoFHE
+      {/* Hairline that splits Sigill (app layer) from Zama FHEVM
           (encryption engine). Visually says: Sigill is built on top
-          of Zama CoFHE. */}
+          of Zama FHEVM. */}
       <line
         x1={x + 28}
         x2={x + w - 28}
@@ -342,7 +341,7 @@ function SealBox() {
         strokeOpacity="0.12"
       />
 
-      {/* ENCRYPTION ENGINE label sits ~20px above the Zama logo so
+      {/* ENCRYPTION ENGINE label sits ~20px above the Zama wordmark so
           the two read as a stacked group, not collided lines. */}
       <text
         x={x + w / 2}
@@ -356,15 +355,19 @@ function SealBox() {
       >
         ENCRYPTION ENGINE
       </text>
-      <image
-        href="/zama.svg"
-        x={x + w / 2 - 48}
-        y={y + h - 28}
-        width="96"
-        height="18"
-        preserveAspectRatio="xMidYMid meet"
-        opacity="0.85"
-      />
+      <text
+        x={x + w / 2}
+        y={y + h - 12}
+        textAnchor="middle"
+        fill="currentColor"
+        fillOpacity="0.85"
+        fontFamily="var(--font-geist-sans), sans-serif"
+        fontSize="13"
+        fontWeight="600"
+        letterSpacing="0.02em"
+      >
+        Zama FHEVM
+      </text>
     </motion.g>
   );
 }
@@ -428,7 +431,7 @@ function MobileBoxGroup({
             {meta}
           </p>
           {/* Stacked, not justify-between. Long captions like
-              "Unseals the AES key, reads the code" need their own line. */}
+              "User decryption (EIP-712) of AES key, reads the code" need their own line. */}
           <p className="text-[14px] font-medium leading-snug">{it.label}</p>
           <p className="mt-1 text-[12px] leading-snug text-foreground/55">
             {it.caption}
@@ -510,13 +513,7 @@ function MobileSeal({ inView }: { inView: boolean }) {
       <p className="font-mono text-[9.5px] uppercase tracking-[0.2em] text-foreground/40 mb-2">
         ENCRYPTION ENGINE
       </p>
-      <Image
-        src="/zama.svg"
-        alt="Zama"
-        width={96}
-        height={18}
-        className="opacity-85"
-      />
+      <span className="text-[13px] font-semibold tracking-wide opacity-85">Zama FHEVM</span>
     </motion.div>
   );
 }

@@ -1,9 +1,8 @@
 import { ethers } from "ethers";
-import { Encryptable, FheTypes, type CofheClient, type CofheConfig } from "@cofhe/sdk";
 
 import { config } from "./config";
 import { CUsdcAbi } from "./abi";
-import { ensureCofheInit } from "./cofhe";
+import { getInstance, encrypt64, userDecryptHandle } from "./fhe";
 
 /**
  * Observer / unwrapper cash-out utility.
@@ -14,9 +13,9 @@ import { ensureCofheInit } from "./cofhe";
  *
  * Trusted-unwrapper model: `requestUnwrap` debits the sealed balance and
  * grants the unwrapper decrypt permission on the debit handle. The unwrapper
- * then decrypts off-chain via @cofhe/sdk's `decryptForView` and submits the
- * plaintext via `claimUnwrap(id, plain)` — only `msg.sender == unwrapper`
- * can finalise.
+ * then decrypts off-chain via the Zama relayer SDK's `userDecrypt` (a
+ * per-request EIP-712 grant — no on-chain permit) and submits the plaintext via
+ * `claimUnwrap(id, plain)` — only `msg.sender == unwrapper` can finalise.
  */
 
 async function main() {
@@ -52,13 +51,13 @@ async function main() {
     process.exit(1);
   }
 
-  const client = await ensureCofheInit(wallet);
+  await getInstance();
 
   if (isClaim) {
     const claimId = argv[1] ? BigInt(argv[1]) : undefined;
     if (claimId === undefined) throw new Error("Usage: pnpm unwrap claim <unwrapId>");
     const usdcBefore = usdc ? await usdc.balanceOf(wallet.address) : 0n;
-    await claimPending(cUSDC, claimId, client);
+    await claimPending(cUSDC, claimId, wallet);
     if (usdc) {
       const after = await usdc.balanceOf(wallet.address);
       console.log(`  USDC delta  : +${Number(after - usdcBefore) / 1e6} USDC`);
@@ -77,7 +76,7 @@ async function main() {
       console.log("  nothing to unwrap — sealed balance is empty");
       return;
     }
-    amountRaw = await decrypt(client, handle);
+    amountRaw = await decrypt(wallet, handle);
     console.log(`  sealed balance : ${Number(amountRaw) / 1e6} USDC\n`);
   } else {
     const human = Number(rawAmount);
@@ -91,13 +90,17 @@ async function main() {
 
   // ── requestUnwrap ──
   console.log("② Encrypting unwrap amount…");
-  const [encAmount] = await client
-    .encryptInputs([Encryptable.uint64(amountRaw)])
-    .execute();
+  // Bound to (cUSDC, this wallet): the handle is consumed by requestUnwrap via
+  // FHE.fromExternal(handle, proof) and the tx is sent by this wallet.
+  const { handle: encAmount, inputProof } = await encrypt64(
+    config.cUSDCAddress,
+    wallet.address,
+    amountRaw,
+  );
 
   console.log("③ Calling requestUnwrap…");
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const reqTx = await (cUSDC as any).requestUnwrap(encAmount);
+  const reqTx = await (cUSDC as any).requestUnwrap(encAmount, inputProof);
   const reqReceipt: ethers.TransactionReceipt = await reqTx.wait();
   console.log(`  tx: ${reqTx.hash}`);
   console.log(`  ${config.explorer}/tx/${reqTx.hash}`);
@@ -120,10 +123,10 @@ async function main() {
   console.log(`  unwrapId: ${unwrapId}\n`);
 
   // ── claim immediately ──
-  await claimWithHandle(cUSDC, unwrapId, handle, wallet.address, client);
+  await claimWithHandle(cUSDC, unwrapId, handle, wallet.address, wallet);
 
   if (usdc) {
-    // Base Sepolia replicas lag behind the sequencer for a few seconds after
+    // Sepolia replicas lag behind the sequencer for a few seconds after
     // a tx lands — if we read right away balanceOf returns the pre-transfer
     // value. Poll until it moves or we hit the ceiling.
     const after = await waitForBalanceChange(usdc, wallet.address, usdcBefore);
@@ -134,7 +137,7 @@ async function main() {
 
 /**
  * Finalise when we already know the debit handle (from the UnwrapRequested
- * event) — avoids a `pendingUnwraps` round-trip that hits Base Sepolia
+ * event) — avoids a `pendingUnwraps` round-trip that hits Sepolia
  * replica lag right after the request tx lands.
  */
 async function claimWithHandle(
@@ -142,10 +145,10 @@ async function claimWithHandle(
   unwrapId: bigint,
   handle: bigint,
   recipient: string,
-  client: CofheClient<CofheConfig>,
+  wallet: ethers.Wallet,
 ) {
   console.log(`④ Decrypting debit handle for unwrap #${unwrapId}…`);
-  const plain = await decrypt(client, handle);
+  const plain = await decrypt(wallet, handle);
   console.log(`  recipient : ${recipient}`);
   console.log(`  plain     : ${Number(plain) / 1e6} USDC`);
 
@@ -160,12 +163,12 @@ async function claimWithHandle(
 /**
  * Claim an existing pending unwrap by id (used for the `claim <id>` path,
  * where we don't have the event in hand). Retries the read a few times to
- * survive Base Sepolia replica lag.
+ * survive Sepolia replica lag.
  */
 async function claimPending(
   cUSDC: ethers.Contract,
   unwrapId: bigint,
-  client: CofheClient<CofheConfig>,
+  wallet: ethers.Wallet,
 ) {
   let recipient = ethers.ZeroAddress;
   let handle = 0n;
@@ -187,7 +190,7 @@ async function claimPending(
     console.log("  already claimed — nothing to do");
     return;
   }
-  await claimWithHandle(cUSDC, unwrapId, handle, recipient, client);
+  await claimWithHandle(cUSDC, unwrapId, handle, recipient, wallet);
 }
 
 /**
@@ -213,18 +216,17 @@ async function waitForBalanceChange(
 }
 
 async function decrypt(
-  client: CofheClient<CofheConfig>,
+  wallet: ethers.Wallet,
   handle: bigint,
 ): Promise<bigint> {
+  // The unwrap debit / sealed-balance handles are ACL-granted to this wallet by
+  // the cUSDC contract, so userDecrypt names cUSDC as the holding contract.
   for (let i = 1; i <= 10; i++) {
     try {
-      const result = await client
-        .decryptForView(handle, FheTypes.Uint64)
-        .withPermit()
-        .execute();
-      if (result !== undefined && result !== null) return result as bigint;
+      const result = await userDecryptHandle(wallet, handle, config.cUSDCAddress);
+      if (result !== undefined && result !== null) return result;
     } catch {
-      // CoFHE returns "not yet decrypted" while threshold network is processing
+      // The relayer/KMS may still be processing; retry until it resolves.
     }
     if (i < 10) await new Promise((r) => setTimeout(r, 3_000));
   }

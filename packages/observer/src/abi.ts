@@ -1,11 +1,9 @@
 // Hand-written minimal ABIs — we only need what the observer actually calls.
-
-const InEncStruct = [
-  { name: "ctHash", type: "uint256" },
-  { name: "securityZone", type: "uint8" },
-  { name: "utype", type: "uint8" },
-  { name: "signature", type: "bytes" },
-] as const;
+//
+// Zama FHEVM encrypted inputs are an `externalEuintN` handle (a bytes32) plus a
+// separate `bytes inputProof`, NOT the CoFHE InEuint struct. So every call that
+// took an encrypted input now takes two params: the bytes32 handle and the
+// trailing inputProof.
 
 export const SigillAbi = [
   {
@@ -50,7 +48,8 @@ export const SigillAbi = [
     stateMutability: "nonpayable",
     inputs: [
       { name: "orderId", type: "uint256" },
-      { name: "encAesKey", type: "tuple", components: InEncStruct },
+      { name: "encAesKey", type: "bytes32" }, // externalEuint128
+      { name: "inputProof", type: "bytes" },
       { name: "ipfsCid", type: "string" },
     ],
     outputs: [],
@@ -105,7 +104,10 @@ export const CUsdcAbi = [
     name: "requestUnwrap",
     type: "function",
     stateMutability: "nonpayable",
-    inputs: [{ name: "encAmount", type: "tuple", components: InEncStruct }],
+    inputs: [
+      { name: "encAmount", type: "bytes32" }, // externalEuint64
+      { name: "inputProof", type: "bytes" },
+    ],
     outputs: [{ name: "unwrapId", type: "uint256" }],
   },
   {

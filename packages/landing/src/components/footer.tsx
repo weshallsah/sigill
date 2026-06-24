@@ -1,7 +1,6 @@
 "use client";
 
 import { motion, useInView } from "framer-motion";
-import Image from "next/image";
 import { useRef } from "react";
 
 import {
@@ -33,7 +32,7 @@ export function Footer() {
           <h2 className="text-[clamp(2rem,5.5vw,4.5rem)] font-medium leading-[1.02] tracking-[-0.035em]">
             Spend in private.
             <br />
-            <span className="text-foreground/55">Settle on Base.</span>
+            <span className="text-foreground/55">Settle on Ethereum.</span>
           </h2>
 
           <div className="mt-10 flex items-center gap-3 flex-wrap">
@@ -80,14 +79,7 @@ export function Footer() {
               rel="noopener noreferrer"
               className="group inline-flex items-center gap-2 hover:text-foreground transition-colors"
             >
-              <span>Built with</span>
-              <Image
-                src="/zama.svg"
-                alt="Zama"
-                width={64}
-                height={14}
-                className="opacity-60 group-hover:opacity-100 transition-opacity"
-              />
+              <span>Built with Zama FHEVM</span>
             </a>
           </div>
 

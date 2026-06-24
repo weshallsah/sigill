@@ -2,7 +2,7 @@
 
 Sigill is a private checkout for gift cards. The buyer wraps USDC into a confidential ERC-20 (cUSDC), picks a brand from the catalog, pays an encrypted price, and gets back a redemption code that only their wallet can open. The chain only ever sees two addresses moving opaque sealed balances between them. The product, the amount, and the code stay invisible to the explorer, to any observer of the chain, and to anyone except the buyer.
 
-The protocol is permissionless: any wallet can bond ETH and run a relay. Today we operate both relays ourselves on Base Sepolia to keep the demo path predictable, but the contract accepts any number of bonded relays and the buy wizard always lets the buyer pick which one fulfils their order.
+The protocol is permissionless: any wallet can bond ETH and run a relay. Today we operate both relays ourselves on Ethereum Sepolia to keep the demo path predictable, but the contract accepts any number of bonded relays and the buy wizard always lets the buyer pick which one fulfils their order.
 
 ## What ships in Wave 5
 
@@ -10,7 +10,7 @@ Wave 5 takes the pipeline fully through real-money commerce. The observer now de
 
 Two things ship:
 
-1. **Real-money commerce via Reloadly production.** The observer daemon gates Reloadly behind a `RELOADLY_ENV` switch. `live` routes auth + orders to `giftcards.reloadly.com` using a separate `RELOADLY_LIVE_CLIENT_ID` / `RELOADLY_LIVE_CLIENT_SECRET` pair; anything else falls back to sandbox. `PRODUCT_MAP_LIVE[1]` is wired to Reloadly product 21 (App Store & iTunes US, range $2–$100). The full path is proven end-to-end: on-chain `quoteOrder` → encrypted approve → `confirmOrder` → observer decrypts → Reloadly production order → real Apple card pinned to IPFS → buyer unseals the AES key.
+1. **Real-money commerce via Reloadly production.** The observer daemon gates Reloadly behind a `RELOADLY_ENV` switch. `live` routes auth + orders to `giftcards.reloadly.com` using a separate `RELOADLY_LIVE_CLIENT_ID` / `RELOADLY_LIVE_CLIENT_SECRET` pair; anything else falls back to sandbox. `PRODUCT_MAP_LIVE[1]` is wired to Reloadly product 21 (App Store & iTunes US, range $2–$100). The full path is proven end-to-end: on-chain `quoteOrder` → encrypted approve → `confirmOrder` → observer decrypts → Reloadly production order → real Apple card pinned to IPFS → buyer performs user decryption (EIP-712) on the AES key.
 2. **Multi-brand catalog with App Store live and seven coming-soon.** The picker now carries App Store & iTunes, Netflix, Spotify, Google Play, Xbox Live, PlayStation, Steam, Roblox. Only App Store routes to a real Reloadly product (id 21). The rest render with brand logos, a "Coming soon" pill in place of the price, lower opacity, and a defensive guard in the wizard that aborts before `quoteOrder` if a coming-soon product somehow gets selected. Catalog enforcement lives off-chain on the observer's `PRODUCT_MAP` — unknown productIds get rejected at fulfillment with the buyer's escrow refunded same-tx via the existing FHE.eq path. The landing carries a "We support" brand strip with the same eight pills, App Store carrying a green Live tag.
 3. **Privacy hardening on `quoteOrder`.** Both productId and amount now enter the contract as `InEuint64` ciphertexts instead of plaintext function arguments. Calldata of a quote tx no longer carries `productId=N` or `amountUsdc=M` in the clear, so mempool watchers and archive nodes can't link a buyer wallet to a specific product + price the way they could before. The contract's `_quoteOrder` reads both via `FHE.asEuint64(input)`, ACL-grants the encrypted productId to the picked observer for fulfillment, and proceeds with the same encrypted total computation. `OrderQuoted` emits a `productIdHandle` (ciphertext) rather than the plaintext productId field it used to carry.
 
@@ -23,9 +23,9 @@ Live:
 
 - Landing: https://www.sigill.store/
 - App: https://app.sigill.store/
-- Sigill: https://sepolia.basescan.org/address/0xb302566eA948f2039Cf6f8a30719F56a93e49Ab4
-- cUSDC: https://sepolia.basescan.org/address/0x285b239fc9fE8B100d0Cb865cb44BdB166f81977
-- USDC (Mock on Base Sepolia): https://sepolia.basescan.org/address/0xe29d70400026d77a790a8e483168b94d6e36424f
+- Sigill: https://sepolia.etherscan.io/address/0xb302566eA948f2039Cf6f8a30719F56a93e49Ab4
+- cUSDC: https://sepolia.etherscan.io/address/0x285b239fc9fE8B100d0Cb865cb44BdB166f81977
+- USDC (Mock on Ethereum Sepolia): https://sepolia.etherscan.io/address/0xe29d70400026d77a790a8e483168b94d6e36424f
 - Walkthrough video (Wave 5): https://youtu.be/Ucd8nTsQXkY
 
 ## The problem
@@ -39,4 +39,4 @@ The earlier ships proved the privacy guarantee held through a tamper-resistant c
 
 ## What's next
 
-Sigill is product-ready today. Contracts, observer pipeline, picker UX, @cofhe/sdk flow, and the Reloadly production integration all run end-to-end on Base Sepolia, with real Apple cards landing in buyer wallets through the same encrypted checkout path that protects the payment amount and the product choice. What we're waiting for is the substrate: Zama CoFHE on a mainnet chain. The moment that ships, Sigill flips three env values (RPC, Sigill address, cUSDC address), redeploys the same contracts, and goes live for real-money commerce on the exact code paths the walkthrough demonstrates. Catalog expansion (Netflix, Spotify, and the rest of the coming-soon brands) lands the moment each one is supply-confirmed on Reloadly. The relay-trust improvements in [docs/reputation-and-slashing.md](reputation-and-slashing.md) ship in the same window.
+Sigill is product-ready today. Contracts, observer pipeline, picker UX, @zama-fhe/relayer-sdk flow, and the Reloadly production integration all run end-to-end on Ethereum Sepolia, with real Apple cards landing in buyer wallets through the same encrypted checkout path that protects the payment amount and the product choice. What we're waiting for is the substrate: Zama FHEVM on a mainnet chain. The moment that ships, Sigill flips three env values (RPC, Sigill address, cUSDC address), redeploys the same contracts, and goes live for real-money commerce on the exact code paths the walkthrough demonstrates. Catalog expansion (Netflix, Spotify, and the rest of the coming-soon brands) lands the moment each one is supply-confirmed on Reloadly. The relay-trust improvements in [docs/reputation-and-slashing.md](reputation-and-slashing.md) ship in the same window.

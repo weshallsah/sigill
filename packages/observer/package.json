@@ -9,7 +9,7 @@
     "unwrap": "tsx src/unwrap.ts"
   },
   "dependencies": {
-    "@cofhe/sdk": "^0.6.0",
+    "@zama-fhe/relayer-sdk": "0.4.1",
     "dotenv": "^16.4.5",
     "ethers": "^6.16.0"
   },

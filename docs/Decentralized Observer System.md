@@ -6,7 +6,7 @@ The **Observer** is a decentralized off-chain node that fulfills user orders for
 
 At a high level:
 
-- A user places an order on-chain and includes a **confidential payment token** (encrypted using **Zama FHE**).
+- A user places an order on-chain and includes a **confidential payment token** (encrypted using **Zama FHEVM**).
 - An observer picks up the order, accepts the confidential payment, fulfills the order off-chain (buys and delivers the gift card), then finalizes the order on-chain.
 - In return, the observer earns a **commission**.
 

@@ -1,19 +1,32 @@
 /**
  * Sigill / Observer / ConfidentialERC20 — quote-then-confirm flow.
  *
- * Run on the hardhat network so @cofhe/hardhat-plugin's mock task manager,
- * mock zk-verifier, and mock threshold network are deployed:
+ * Run on the hardhat network so @fhevm/hardhat-plugin's in-process mock
+ * coprocessor (task manager, zk-verifier, threshold network) is available:
  *
  *   npx hardhat test --network hardhat
  *
- * Default network in hardhat.config.ts is base-sepolia, so the --network flag
- * is required.
+ * Default network in hardhat.config.ts is eth-sepolia, so the --network flag
+ * is required for the mock FHEVM.
+ *
+ * Ported from Zama CoFHE to Zama FHEVM:
+ *   - hre.cofhe.createClientWithBatteries(signer) + .encryptInputs([...])
+ *       → fhevm.createEncryptedInput(contractAddress, signerAddress).addXX(v).encrypt()
+ *   - client.decryptForView(handle, FheTypes.Uint64)
+ *       → fhevm.userDecryptEuint(FhevmType.euint64, handleBytes32, contractAddress, signer)
+ *   - hre.cofhe.mocks.expectPlaintext(handle, value)
+ *       → fhevm.debugger.decryptEuint(FhevmType.euintXX, handle)  (ACL-bypassing mock read)
+ *
+ * Encrypted inputs are bound to (contractAddress, userAddress): the tx sender
+ * must equal the userAddress used at encryption time. quoteOrder encrypts
+ * against (sigill, buyer); cUSDC.approve against (cUSDC, buyer); fulfillOrder's
+ * AES key against (sigill, observer).
  */
 
 import { expect } from "chai";
-import hre, { ethers } from "hardhat";
+import { ethers, fhevm } from "hardhat";
 import { time } from "@nomicfoundation/hardhat-network-helpers";
-import { Encryptable, FheTypes, type CofheClient } from "@cofhe/sdk";
+import { FhevmType } from "@fhevm/hardhat-plugin";
 import type { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/signers";
 import type { ConfidentialERC20, MockUSDC, Sigill } from "../typechain-types";
 
@@ -33,48 +46,49 @@ const PLATFORM_FEE_AMOUNT =
 const TOTAL_AMOUNT = PRODUCT_PRICE + OBSERVER_FEE + PLATFORM_FEE_AMOUNT; // 10_025_000
 const PROTOCOL_VAULT = "0x37DFfFfB73b4A7eE6584F1ea56bac618c29c6882";
 
-// Cache one client per signer address; createClientWithBatteries also issues a
-// self-permit which we want stable across encryptInputs / decryptForView calls.
-const clientCache = new Map<string, CofheClient>();
-async function clientFor(signer: HardhatEthersSigner): Promise<CofheClient> {
-  const key = signer.address.toLowerCase();
-  let c = clientCache.get(key);
-  if (!c) {
-    c = await hre.cofhe.createClientWithBatteries(signer);
-    clientCache.set(key, c);
+// ─── FHE mock helpers (Zama) ─────────────────────────────────────────────────
+
+// Contract handles are emitted/returned as uint256 (the .sol does
+// `uint256(euintXX.unwrap(h))`). userDecrypt needs a bytes32; cUSDC.balanceOf /
+// allowance already return bytes32 hex strings via typechain. Normalise both.
+function toBytes32(handle: bigint | string): string {
+  if (typeof handle === "string") {
+    return ethers.zeroPadValue(handle, 32);
   }
-  return c;
+  return "0x" + handle.toString(16).padStart(64, "0");
 }
 
-async function encryptUint64(signer: HardhatEthersSigner, value: bigint) {
-  const client = await clientFor(signer);
-  const [enc] = await client
-    .encryptInputs([Encryptable.uint64(value)])
-    .execute();
-  return enc;
-}
-
-async function encryptUint128(signer: HardhatEthersSigner, value: bigint) {
-  const client = await clientFor(signer);
-  const [enc] = await client
-    .encryptInputs([Encryptable.uint128(value)])
-    .execute();
-  return enc;
-}
-
-async function unsealUint64(
+// Encrypt one uint64 bound to (contractAddress, signer). Returns the external
+// handle + inputProof for an `externalEuint64 + bytes` calldata pair.
+async function encryptUint64(
+  contractAddress: string,
   signer: HardhatEthersSigner,
-  handle: bigint,
-): Promise<bigint> {
-  const client = await clientFor(signer);
-  return (await client
-    .decryptForView(handle, FheTypes.Uint64)
-    .execute()) as bigint;
+  value: bigint,
+) {
+  const enc = await fhevm
+    .createEncryptedInput(contractAddress, signer.address)
+    .add64(value)
+    .encrypt();
+  return { handle: enc.handles[0], inputProof: enc.inputProof };
 }
 
-// quoteOrder takes InEuint64 for both productId and amount (privacy fix).
-// This helper does both encryptions client-side under the buyer's signer
-// and returns the unsent contract call so callers can .wait() or expect-revert.
+// Encrypt one uint128 bound to (contractAddress, signer). Used for the AES key.
+async function encryptUint128(
+  contractAddress: string,
+  signer: HardhatEthersSigner,
+  value: bigint,
+) {
+  const enc = await fhevm
+    .createEncryptedInput(contractAddress, signer.address)
+    .add128(value)
+    .encrypt();
+  return { handle: enc.handles[0], inputProof: enc.inputProof };
+}
+
+// quoteOrder takes externalEuint64 for both productId and amount under a single
+// inputProof (privacy fix). Encrypt both client-side under the buyer's signer,
+// bound to the Sigill contract address, and return the unsent contract call so
+// callers can .wait() or expect-revert.
 async function makeQuoteCall(
   sigill: Sigill,
   buyer: HardhatEthersSigner,
@@ -82,16 +96,41 @@ async function makeQuoteCall(
   observerAddress: string,
   amountUsdc: bigint,
 ) {
-  const client = await clientFor(buyer);
-  const [encProductId, encAmount] = await client
-    .encryptInputs([
-      Encryptable.uint64(productId),
-      Encryptable.uint64(amountUsdc),
-    ])
-    .execute();
+  const sigillAddress = await sigill.getAddress();
+  const enc = await fhevm
+    .createEncryptedInput(sigillAddress, buyer.address)
+    .add64(productId)
+    .add64(amountUsdc)
+    .encrypt();
   return sigill
     .connect(buyer)
-    .quoteOrder(encProductId, observerAddress, encAmount);
+    .quoteOrder(enc.handles[0], observerAddress, enc.handles[1], enc.inputProof);
+}
+
+// Unseal a euint64 handle for `signer`. `contractAddress` is the contract that
+// called FHE.allowThis on the handle (Sigill for order/quote handles, cUSDC for
+// balance/allowance handles). `signer` must hold ACL via FHE.allow.
+async function unsealUint64(
+  contractAddress: string,
+  signer: HardhatEthersSigner,
+  handle: bigint | string,
+): Promise<bigint> {
+  return fhevm.userDecryptEuint(
+    FhevmType.euint64,
+    toBytes32(handle),
+    contractAddress,
+    signer,
+  );
+}
+
+// ACL-bypassing mock plaintext read — the 1:1 replacement for CoFHE's
+// hre.cofhe.mocks.expectPlaintext. Reads the mock-coprocessor's cleartext for a
+// handle regardless of ACL, so it works for handles only allowed to the
+// contract (platformFee, the Sigill escrow balance, the protocol-vault balance).
+async function expectPlaintext64(handle: bigint | string, value: bigint) {
+  expect(await fhevm.debugger.decryptEuint(FhevmType.euint64, handle)).to.equal(
+    value,
+  );
 }
 
 function parseLogByName<T extends { interface: { parseLog: (l: { topics: string[]; data: string }) => { name: string; args: Record<string, unknown> } | null } }>(
@@ -121,8 +160,8 @@ function parseLogByName<T extends { interface: { parseLog: (l: { topics: string[
 /**
  * Run the full quote → approve → confirm pipeline. The frontend pattern: the
  * buyer reads OrderQuoted, unseals the expected total (they have ACL via
- * FHE.allow in quoteOrder), then re-encrypts it locally via @cofhe/sdk and
- * approves with a fresh InEuint64. The contract verifies via FHE.eq.
+ * FHE.allow in quoteOrder), then re-encrypts it locally and approves with a
+ * fresh externalEuint64. The contract verifies via FHE.eq.
  *
  * Pass `approveAmount` to override what gets approved (used by tamper tests).
  */
@@ -141,13 +180,15 @@ async function quoteAndConfirm(
   const quoted = parseLogByName(sigill, quoteReceipt!, "OrderQuoted");
   const pendingId = quoted.args.pendingId as bigint;
 
-  const encApprove = await encryptUint64(buyer, approveAmount);
+  const cUSDCAddress = await cUSDC.getAddress();
+  const encApprove = await encryptUint64(cUSDCAddress, buyer, approveAmount);
   await (
     await cUSDC
       .connect(buyer)
-      ["approve(address,(uint256,uint8,uint8,bytes))"](
+      ["approve(address,bytes32,bytes)"](
         await sigill.getAddress(),
-        encApprove,
+        encApprove.handle,
+        encApprove.inputProof,
       )
   ).wait();
 
@@ -177,6 +218,8 @@ describe("Sigill — quote-then-confirm E2E", () => {
   let usdc: MockUSDC;
   let cUSDC: ConfidentialERC20;
   let sigill: Sigill;
+  let sigillAddr: string;
+  let cUSDCAddr: string;
 
   let deployer: HardhatEthersSigner;
   let buyer: HardhatEthersSigner;
@@ -186,7 +229,14 @@ describe("Sigill — quote-then-confirm E2E", () => {
   let observer3: HardhatEthersSigner;
   let outsider: HardhatEthersSigner;
 
-  beforeEach(async () => {
+  beforeEach(async function () {
+    // These suites exercise FHE decryption and only run on the in-process mock
+    // coprocessor. The default eth-sepolia network has no mock.
+    if (!fhevm.isMock) {
+      console.warn("Sigill tests require the FHEVM mock; skipping on a live network.");
+      this.skip();
+    }
+
     [deployer, buyer, buyer2, observer, observer2, observer3, outsider] =
       await ethers.getSigners();
 
@@ -202,12 +252,14 @@ describe("Sigill — quote-then-confirm E2E", () => {
       "cUSDC",
     )) as unknown as ConfidentialERC20;
     await cUSDC.waitForDeployment();
+    cUSDCAddr = await cUSDC.getAddress();
 
     const S = await ethers.getContractFactory("Sigill");
     sigill = (await S.connect(deployer).deploy(
       await cUSDC.getAddress(),
     )) as unknown as Sigill;
     await sigill.waitForDeployment();
+    sigillAddr = await sigill.getAddress();
 
     // Activate product IDs 1..10 in the catalog.
     for (let i = 1; i <= 10; i++) {
@@ -351,11 +403,11 @@ describe("Sigill — quote-then-confirm E2E", () => {
       // productId now travels through calldata as a ciphertext; the event
       // emits the handle, not the plaintext. Verify the mock backs the
       // handle with the value the buyer encrypted.
-      await hre.cofhe.mocks.expectPlaintext(BigInt(ev.args.productIdHandle as bigint), 1n);
+      await expectPlaintext64(BigInt(ev.args.productIdHandle as bigint), 1n);
 
       // Buyer has ACL on the expectedTotal handle and unseals to TOTAL_AMOUNT.
       const handle = ev.args.expectedTotalHandle as bigint;
-      expect(await unsealUint64(buyer, handle)).to.equal(TOTAL_AMOUNT);
+      expect(await unsealUint64(sigillAddr, buyer, handle)).to.equal(TOTAL_AMOUNT);
 
       // expiresAt = block.timestamp + QUOTE_TTL.
       const block = await ethers.provider.getBlock(receipt!.blockNumber);
@@ -373,8 +425,8 @@ describe("Sigill — quote-then-confirm E2E", () => {
       expect(p.buyer).to.equal(buyer.address);
       expect(p.observer).to.equal(observer.address);
       // productId stored as an FHE handle now; check it decrypts to 1.
-      await hre.cofhe.mocks.expectPlaintext(BigInt(p.encProductId), 1n);
-      expect(await unsealUint64(buyer, BigInt(p.expectedTotal))).to.equal(
+      await expectPlaintext64(BigInt(p.encProductId), 1n);
+      expect(await unsealUint64(sigillAddr, buyer, BigInt(p.expectedTotal))).to.equal(
         TOTAL_AMOUNT,
       );
     });
@@ -394,11 +446,11 @@ describe("Sigill — quote-then-confirm E2E", () => {
 
       const expected =
         PRODUCT_PRICE + customFee + (PRODUCT_PRICE * 25n) / 10000n;
-      expect(await unsealUint64(buyer, handle)).to.equal(expected);
+      expect(await unsealUint64(sigillAddr, buyer, handle)).to.equal(expected);
     });
 
     // Note: the old "unknown product" + "amountUsdc == 0" revert tests are gone.
-    // Both checks were dropped when quoteOrder moved to InEuint64 inputs — the
+    // Both checks were dropped when quoteOrder moved to encrypted inputs — the
     // contract no longer sees a plaintext productId to look up in productActive,
     // and the on-chain require(amountUsdc > 0) couldn't survive the encryption.
     // Catalog enforcement + zero-amount rejection both move to the observer
@@ -449,23 +501,23 @@ describe("Sigill — quote-then-confirm E2E", () => {
       expect(o.observer).to.equal(observer.address);
       expect(o.status).to.equal(0); // Pending
 
-      await hre.cofhe.mocks.expectPlaintext(BigInt(o.encProductId), 7n);
-      expect(await unsealUint64(buyer, BigInt(o.encPaid))).to.equal(
+      await expectPlaintext64(BigInt(o.encProductId), 7n);
+      expect(await unsealUint64(sigillAddr, buyer, BigInt(o.encPaid))).to.equal(
         TOTAL_AMOUNT,
       );
       // platformFee = 0.25% of price.
-      await hre.cofhe.mocks.expectPlaintext(
+      await expectPlaintext64(
         BigInt(o.platformFee),
         PLATFORM_FEE_AMOUNT,
       );
 
       // Sigill holds the full escrow.
       const sigillEnc = await cUSDC.balanceOf(await sigill.getAddress());
-      await hre.cofhe.mocks.expectPlaintext(BigInt(sigillEnc), TOTAL_AMOUNT);
+      await expectPlaintext64(sigillEnc, TOTAL_AMOUNT);
 
       // Buyer was debited the total.
       expect(
-        await unsealUint64(buyer, await cUSDC.balanceOf(buyer.address)),
+        await unsealUint64(cUSDCAddr, buyer, await cUSDC.balanceOf(buyer.address)),
       ).to.equal(WRAP_AMOUNT - TOTAL_AMOUNT);
     });
 
@@ -475,7 +527,7 @@ describe("Sigill — quote-then-confirm E2E", () => {
       const p = await sigill.getPendingOrder(0n);
       expect(p.buyer).to.equal(ethers.ZeroAddress);
       // encProductId field zeros to euint64 default (0) on delete.
-      expect(p.encProductId).to.equal(0n);
+      expect(p.encProductId).to.equal(ethers.ZeroHash);
     });
   });
 
@@ -501,35 +553,70 @@ describe("Sigill — quote-then-confirm E2E", () => {
     it("zeroes the escrow and refunds in-tx if buyer approves a wrong handle", async () => {
       // Buyer fronts the buyer's own balance handle (WRAP_AMOUNT) as the
       // allowance — the value differs from TOTAL_AMOUNT so FHE.eq fails.
-      const balanceHandle = BigInt(await cUSDC.balanceOf(buyer.address));
-      const orderId = await quoteAndConfirm(
-        sigill,
-        cUSDC,
-        buyer,
-        observer,
-        1n,
-        balanceHandle,
-      );
+      // The approve overload that takes an existing handle is
+      // approve(address,bytes32); pass the balance handle directly.
+      const r = await (
+        await makeQuoteCall(sigill, buyer, 1n, observer.address, PRODUCT_PRICE)
+      ).wait();
+      const ev = parseLogByName(sigill, r!, "OrderQuoted");
+      const pendingId = ev.args.pendingId as bigint;
+
+      const balanceHandle = await cUSDC.balanceOf(buyer.address);
+      await (
+        await cUSDC
+          .connect(buyer)
+          ["approve(address,bytes32)"](await sigill.getAddress(), balanceHandle)
+      ).wait();
+
+      const confirmReceipt = await (
+        await sigill.connect(buyer).confirmOrder(pendingId)
+      ).wait();
+      const confLog = confirmReceipt!.logs.find((l) => {
+        try {
+          const name = sigill.interface.parseLog({
+            topics: l.topics as string[],
+            data: l.data,
+          })?.name;
+          return name === "OrderInProccessed" || name === "OrderInQueued";
+        } catch {
+          return false;
+        }
+      });
+      const orderId = sigill.interface.parseLog({
+        topics: confLog!.topics as string[],
+        data: confLog!.data,
+      })!.args.orderId as bigint;
 
       // Order created but escrow zeroed.
       const o = await sigill.getOrder(orderId);
       expect(o.status).to.equal(0); // Pending
-      await hre.cofhe.mocks.expectPlaintext(BigInt(o.encPaid), 0n);
-      await hre.cofhe.mocks.expectPlaintext(BigInt(o.platformFee), 0n);
+      await expectPlaintext64(BigInt(o.encPaid), 0n);
+      await expectPlaintext64(BigInt(o.platformFee), 0n);
 
       // Buyer's cUSDC balance is unchanged — the bad pull was refunded.
       expect(
-        await unsealUint64(buyer, await cUSDC.balanceOf(buyer.address)),
+        await unsealUint64(cUSDCAddr, buyer, await cUSDC.balanceOf(buyer.address)),
       ).to.equal(WRAP_AMOUNT);
 
       // Sigill holds nothing for this order.
       const sigillBal = await cUSDC.balanceOf(await sigill.getAddress());
-      await hre.cofhe.mocks.expectPlaintext(BigInt(sigillBal), 0n);
+      await expectPlaintext64(sigillBal, 0n);
     });
 
     it("still decrements the observer slot when payment was tampered", async () => {
-      const balanceHandle = BigInt(await cUSDC.balanceOf(buyer.address));
-      await quoteAndConfirm(sigill, cUSDC, buyer, observer, 1n, balanceHandle);
+      const r = await (
+        await makeQuoteCall(sigill, buyer, 1n, observer.address, PRODUCT_PRICE)
+      ).wait();
+      const ev = parseLogByName(sigill, r!, "OrderQuoted");
+      const pendingId = ev.args.pendingId as bigint;
+
+      const balanceHandle = await cUSDC.balanceOf(buyer.address);
+      await (
+        await cUSDC
+          .connect(buyer)
+          ["approve(address,bytes32)"](await sigill.getAddress(), balanceHandle)
+      ).wait();
+      await (await sigill.connect(buyer).confirmOrder(pendingId)).wait();
 
       // FHE.eq result is opaque on-chain, so the order goes through and the
       // slot is consumed. The observer can reject the zero-escrow order to
@@ -577,10 +664,12 @@ describe("Sigill — quote-then-confirm E2E", () => {
     });
 
     it("splits escrow between observer and PROTOCOL_VAULT, marks Fulfilled", async () => {
-      const encAesKey = await encryptUint128(observer, aesKey);
+      const encAesKey = await encryptUint128(sigillAddr, observer, aesKey);
 
       await expect(
-        sigill.connect(observer).fulfillOrder(orderId, encAesKey, "ipfs://cid"),
+        sigill
+          .connect(observer)
+          .fulfillOrder(orderId, encAesKey.handle, encAesKey.inputProof, "ipfs://cid"),
       )
         .to.emit(sigill, "OrderFulfilled")
         .withArgs(orderId, "ipfs://cid");
@@ -591,49 +680,52 @@ describe("Sigill — quote-then-confirm E2E", () => {
 
       // Observer received (TOTAL_AMOUNT - platformFee) = price + observerFee.
       expect(
-        await unsealUint64(observer, await cUSDC.balanceOf(observer.address)),
+        await unsealUint64(cUSDCAddr, observer, await cUSDC.balanceOf(observer.address)),
       ).to.equal(PRODUCT_PRICE + OBSERVER_FEE);
 
       // Protocol vault received the platform fee.
       const vaultBal = await cUSDC.balanceOf(PROTOCOL_VAULT);
-      await hre.cofhe.mocks.expectPlaintext(
-        BigInt(vaultBal),
-        PLATFORM_FEE_AMOUNT,
-      );
+      await expectPlaintext64(vaultBal, PLATFORM_FEE_AMOUNT);
 
       // Sigill is empty now — full escrow has been split out.
       const sigillBal = await cUSDC.balanceOf(await sigill.getAddress());
-      await hre.cofhe.mocks.expectPlaintext(BigInt(sigillBal), 0n);
+      await expectPlaintext64(sigillBal, 0n);
 
       expect(await sigill.getOrderCompleted(observer.address)).to.equal(1);
     });
 
     it("reverts if a non-observer tries to fulfill", async () => {
-      const encAesKey = await encryptUint128(outsider, aesKey);
+      const encAesKey = await encryptUint128(sigillAddr, outsider, aesKey);
       await expect(
-        sigill.connect(outsider).fulfillOrder(orderId, encAesKey, "cid"),
+        sigill
+          .connect(outsider)
+          .fulfillOrder(orderId, encAesKey.handle, encAesKey.inputProof, "cid"),
       ).to.be.revertedWith("Not observer");
     });
 
     it("reverts on the second fulfillment of the same order", async () => {
-      const encAesKey1 = await encryptUint128(observer, aesKey);
+      const encAesKey1 = await encryptUint128(sigillAddr, observer, aesKey);
       await (
         await sigill
           .connect(observer)
-          .fulfillOrder(orderId, encAesKey1, "cid-1")
+          .fulfillOrder(orderId, encAesKey1.handle, encAesKey1.inputProof, "cid-1")
       ).wait();
 
-      const encAesKey2 = await encryptUint128(observer, aesKey);
+      const encAesKey2 = await encryptUint128(sigillAddr, observer, aesKey);
       await expect(
-        sigill.connect(observer).fulfillOrder(orderId, encAesKey2, "cid-2"),
+        sigill
+          .connect(observer)
+          .fulfillOrder(orderId, encAesKey2.handle, encAesKey2.inputProof, "cid-2"),
       ).to.be.revertedWith("Not pending");
     });
 
     it("reverts when fulfilling after the deadline", async () => {
       await time.increase(ORDER_TIMEOUT + 1);
-      const encAesKey = await encryptUint128(observer, aesKey);
+      const encAesKey = await encryptUint128(sigillAddr, observer, aesKey);
       await expect(
-        sigill.connect(observer).fulfillOrder(orderId, encAesKey, "cid"),
+        sigill
+          .connect(observer)
+          .fulfillOrder(orderId, encAesKey.handle, encAesKey.inputProof, "cid"),
       ).to.be.revertedWith("Deadline passed");
     });
   });
@@ -654,7 +746,7 @@ describe("Sigill — quote-then-confirm E2E", () => {
 
     it("refunds the full TOTAL_AMOUNT to the buyer and emits OrderRejected", async () => {
       expect(
-        await unsealUint64(buyer, await cUSDC.balanceOf(buyer.address)),
+        await unsealUint64(cUSDCAddr, buyer, await cUSDC.balanceOf(buyer.address)),
       ).to.equal(WRAP_AMOUNT - TOTAL_AMOUNT);
 
       await expect(
@@ -667,7 +759,7 @@ describe("Sigill — quote-then-confirm E2E", () => {
       expect(o.status).to.equal(4); // Rejected
 
       expect(
-        await unsealUint64(buyer, await cUSDC.balanceOf(buyer.address)),
+        await unsealUint64(cUSDCAddr, buyer, await cUSDC.balanceOf(buyer.address)),
       ).to.equal(WRAP_AMOUNT);
     });
 
@@ -678,11 +770,11 @@ describe("Sigill — quote-then-confirm E2E", () => {
     });
 
     it("reverts on rejecting an already-fulfilled order", async () => {
-      const encAesKey = await encryptUint128(observer, 1n);
+      const encAesKey = await encryptUint128(sigillAddr, observer, 1n);
       await (
         await sigill
           .connect(observer)
-          .fulfillOrder(orderId, encAesKey, "cid")
+          .fulfillOrder(orderId, encAesKey.handle, encAesKey.inputProof, "cid")
       ).wait();
 
       await expect(
@@ -737,16 +829,16 @@ describe("Sigill — quote-then-confirm E2E", () => {
       );
 
       expect(
-        await unsealUint64(buyer, await cUSDC.balanceOf(buyer.address)),
+        await unsealUint64(cUSDCAddr, buyer, await cUSDC.balanceOf(buyer.address)),
       ).to.equal(WRAP_AMOUNT);
     });
 
     it("reverts on refunding an already-fulfilled order", async () => {
-      const encAesKey = await encryptUint128(observer, 1n);
+      const encAesKey = await encryptUint128(sigillAddr, observer, 1n);
       await (
         await sigill
           .connect(observer)
-          .fulfillOrder(orderId, encAesKey, "cid")
+          .fulfillOrder(orderId, encAesKey.handle, encAesKey.inputProof, "cid")
       ).wait();
       await time.increase(ORDER_TIMEOUT + 1);
       await expect(sigill.connect(buyer).refund(orderId)).to.be.revertedWith(
@@ -841,9 +933,9 @@ describe("Sigill — quote-then-confirm E2E", () => {
       let [d] = await sigill.getObserverDetail();
       expect(d.slotLeft).to.equal(3);
 
-      const k = await encryptUint128(observer, 7n);
+      const k = await encryptUint128(sigillAddr, observer, 7n);
       await (
-        await sigill.connect(observer).fulfillOrder(oid, k, "cid")
+        await sigill.connect(observer).fulfillOrder(oid, k.handle, k.inputProof, "cid")
       ).wait();
       [d] = await sigill.getObserverDetail();
       expect(d.slotLeft).to.equal(4);
@@ -898,11 +990,11 @@ describe("Sigill — quote-then-confirm E2E", () => {
         1n,
       );
 
-      const encAesKey = await encryptUint128(observer2, 42n);
+      const encAesKey = await encryptUint128(sigillAddr, observer2, 42n);
       await expect(
         sigill
           .connect(observer2)
-          .fulfillOrder(orderForObserver1, encAesKey, "x"),
+          .fulfillOrder(orderForObserver1, encAesKey.handle, encAesKey.inputProof, "x"),
       ).to.be.revertedWith("Not observer");
 
       await expect(
@@ -957,7 +1049,7 @@ describe("Sigill — quote-then-confirm E2E", () => {
       const next = await sigill.connect(observer).pickNextOrder.staticCall();
       expect(next.buyer).to.equal(buyer.address);
       expect(next.observer).to.equal(observer.address);
-      expect(await unsealUint64(observer, BigInt(next.encPaid))).to.equal(
+      expect(await unsealUint64(sigillAddr, observer, BigInt(next.encPaid))).to.equal(
         TOTAL_AMOUNT,
       );
       // Calling pickNextOrder (non-static) flips status to Processing.
@@ -972,12 +1064,12 @@ describe("Sigill — quote-then-confirm E2E", () => {
   describe("ConfidentialERC20", () => {
     it("round-trips a wrap → unwrap", async () => {
       expect(
-        await unsealUint64(buyer, await cUSDC.balanceOf(buyer.address)),
+        await unsealUint64(cUSDCAddr, buyer, await cUSDC.balanceOf(buyer.address)),
       ).to.equal(WRAP_AMOUNT);
 
-      const encUnwrap = await encryptUint64(buyer, 40_000_000n);
+      const encUnwrap = await encryptUint64(cUSDCAddr, buyer, 40_000_000n);
       const reqReceipt = await (
-        await cUSDC.connect(buyer).requestUnwrap(encUnwrap)
+        await cUSDC.connect(buyer).requestUnwrap(encUnwrap.handle, encUnwrap.inputProof)
       ).wait();
       const ev = parseLogByName(cUSDC, reqReceipt!, "UnwrapRequested");
       const unwrapId = ev.args.unwrapId as bigint;
@@ -991,14 +1083,14 @@ describe("Sigill — quote-then-confirm E2E", () => {
       );
 
       expect(
-        await unsealUint64(buyer, await cUSDC.balanceOf(buyer.address)),
+        await unsealUint64(cUSDCAddr, buyer, await cUSDC.balanceOf(buyer.address)),
       ).to.equal(WRAP_AMOUNT - 40_000_000n);
     });
 
     it("rejects claimUnwrap from neither recipient nor unwrapper", async () => {
-      const encUnwrap = await encryptUint64(buyer, 5_000_000n);
+      const encUnwrap = await encryptUint64(cUSDCAddr, buyer, 5_000_000n);
       const reqReceipt = await (
-        await cUSDC.connect(buyer).requestUnwrap(encUnwrap)
+        await cUSDC.connect(buyer).requestUnwrap(encUnwrap.handle, encUnwrap.inputProof)
       ).wait();
       const ev = parseLogByName(cUSDC, reqReceipt!, "UnwrapRequested");
       const unwrapId = ev.args.unwrapId as bigint;
@@ -1009,9 +1101,9 @@ describe("Sigill — quote-then-confirm E2E", () => {
     });
 
     it("rejects double-claim of the same unwrap", async () => {
-      const encUnwrap = await encryptUint64(buyer, 5_000_000n);
+      const encUnwrap = await encryptUint64(cUSDCAddr, buyer, 5_000_000n);
       const reqReceipt = await (
-        await cUSDC.connect(buyer).requestUnwrap(encUnwrap)
+        await cUSDC.connect(buyer).requestUnwrap(encUnwrap.handle, encUnwrap.inputProof)
       ).wait();
       const ev = parseLogByName(cUSDC, reqReceipt!, "UnwrapRequested");
       const unwrapId = ev.args.unwrapId as bigint;

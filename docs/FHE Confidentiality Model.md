@@ -1,6 +1,6 @@
 # FHE Confidentiality Model
 
-> **Note:** Sigill's privacy guarantees come from **Fully Homomorphic Encryption** on Zama CoFHE. Every sensitive value that touches the chain — payment amounts, product identifiers, and gift-card keys — lives as a ciphertext handle. Only the parties explicitly granted access can ever read the plaintext.
+> **Note:** Sigill's privacy guarantees come from **Fully Homomorphic Encryption** on Zama FHEVM. Every sensitive value that touches the chain — payment amounts, product identifiers, and gift-card keys — lives as a ciphertext handle. Only the parties explicitly granted access can ever read the plaintext.
 
 ## What is FHE in Sigill?
 
@@ -35,7 +35,7 @@ Nobody except the balance owner (and the contract itself) can ever decrypt `_bal
 
 ### 2. Encrypted order inputs
 
-When the buyer calls `placeOrder(encProductId, observer)`, the product ID enters the contract as an `InEuint64` (a zk-verified input ciphertext) and is re-wrapped as an `euint64`. The contract never sees the plaintext product ID or the amount that gets escrowed.
+When the buyer calls `placeOrder(encProductId, inputProof, observer)`, the product ID enters the contract as an `externalEuint64` with an accompanying `inputProof` (a zk-verified input ciphertext) and is re-wrapped as an `euint64`. The contract never sees the plaintext product ID or the amount that gets escrowed.
 
 ```solidity
 euint64 productId = FHE.asEuint64(encProductId);
@@ -45,7 +45,7 @@ FHE.allow(productId, observerAddress);
 
 ### 3. Per-value access control
 
-Zama's ACL is **not** role-based — it's **handle-based**. Every ciphertext handle has its own list of addresses allowed to decrypt it. Sigill uses three ACL primitives:
+Zama FHEVM's ACL is **not** role-based — it's **handle-based**. Every ciphertext handle has its own list of addresses allowed to decrypt it. Sigill uses three ACL primitives:
 
 - `FHE.allowThis(handle)` — the contract itself can operate on and pass around the handle.
 - `FHE.allow(handle, address)` — persistent permission for `address` to decrypt.
@@ -76,7 +76,7 @@ FHE is costly for large data. Sigill encrypts the **gift-card code** with AES-12
 | `euint64` | `Order.encProductId` | Reloadly product identifier the observer must fulfil. |
 | `euint128` | `Order.encAesKey` | 128-bit AES key that unlocks the gift-card ciphertext on IPFS. |
 | `ebool` | internal clamps | Branch-free comparison results (`FHE.gte`, `FHE.select`). |
-| `InEuint64` / `InEuint128` | user-signed inputs | Ciphertext + zk proof produced in the browser via cofhejs. |
+| `externalEuint64` + `inputProof` / `externalEuint128` + `inputProof` | user-signed inputs | Ciphertext + zk proof produced in the browser via @zama-fhe/relayer-sdk. |
 
 ***
 
@@ -90,7 +90,7 @@ Every encrypted handle in Sigill is accessible by a deliberately narrow set of p
 | `cUSDC.allowance(buyer, Sigill)` | ✅ | ❌ | ✅ | Granted to Sigill so it can pull escrow. |
 | `Order.encPaid` | ❌ | ✅ | ✅ | Observer verifies payment covers price. |
 | `Order.encProductId` | ❌ | ✅ | ✅ | Observer decrypts to know which card to buy. |
-| `Order.encAesKey` | ✅ | ❌ | ✅ | Only buyer can unseal the gift-card code. |
+| `Order.encAesKey` | ✅ | ❌ | ✅ | Only buyer can perform user decryption (EIP-712) to read the gift-card code. |
 
 The **observer never sees the buyer's identity-linked balance**, and the **buyer never learns the encrypted `encPaid` handle** of their own order — only the AES key that's needed to read the delivered code.
 
@@ -107,7 +107,7 @@ The **observer never sees the buyer's identity-linked balance**, and the **buyer
 | cUSDC payment amount | on-chain | **No.** Encrypted `euint64` handle. |
 | Product ID | on-chain | **No.** FHE, observer-only ACL. |
 | AES key for the code | on-chain | **No.** FHE, buyer-only ACL. |
-| Gift-card code | IPFS | **No.** AES-128, needs FHE-unsealed key. |
+| Gift-card code | IPFS | **No.** AES-128, needs FHE user-decrypted key. |
 | IPFS CID | on-chain | **Yes, but useless** without the AES key. |
 
 The only plaintext touchpoint on-chain is the **wrap step** — the buyer tops up cUSDC from public USDC before placing an order. Everything downstream flows as encrypted balance updates.
@@ -123,12 +123,12 @@ A minimal buyer-side flow, grounded in the actual contracts:
 await cUSDC.wrap(50_000_000n); // 50 USDC, 6 decimals
 
 // 2. Encrypt the allowance for Sigill. Amount never appears on-chain.
-const encAllowance = await cofhe.encrypt(10_000_000n); // 10 USDC
-await cUSDC.approve(sigillAddress, encAllowance);
+const { handle: encAllowance, inputProof: proof1 } = await fhevm.encrypt64(10_000_000n); // 10 USDC
+await cUSDC.approve(sigillAddress, encAllowance, proof1);
 
 // 3. Encrypt the Reloadly product ID and place the order.
-const encProductId = await cofhe.encrypt(PRODUCT_ID_AMAZON_10USD);
-await sigill.placeOrder(encProductId, observerAddress);
+const { handle: encProductId, inputProof: proof2 } = await fhevm.encrypt64(PRODUCT_ID_AMAZON_10USD);
+await sigill.placeOrder(encProductId, proof2, observerAddress);
 ```
 
 Under the hood, `placeOrder` consumes the encrypted allowance as escrow, grants the observer ACL on `encPaid` and `encProductId`, and emits handle references in `OrderPlaced`. No plaintext amount ever crosses the wire.
@@ -159,7 +159,7 @@ Under the hood, `placeOrder` consumes the encrypted allowance as escrow, grants 
 
 ## Related Topics
 
-- [Zama CoFHE docs](https://cofhe-docs.zama.zone)
-- [FHE Solidity API reference](https://cofhe-docs.zama.zone/fhe-library/reference/fhe-sol/overview)
-- [ACL deep dive](https://cofhe-docs.zama.zone/fhe-library/core-concepts/access-control)
-- [cofhejs (client SDK)](https://cofhe-docs.zama.zone/client-sdk/introduction/overview)
+- [Zama FHEVM docs](https://docs.zama.ai)
+- [FHE Solidity API reference](https://docs.zama.ai/fhevm/solidity-api/overview)
+- [ACL deep dive](https://docs.zama.ai/fhevm/fundamentals/acl)
+- [@zama-fhe/relayer-sdk (client SDK)](https://docs.zama.ai/fhevm/getting-started/quick-start)

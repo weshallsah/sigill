@@ -33,7 +33,7 @@ const BUFFER_DEN = 100n;
  *    `eth_call` is unaffected by the public RPC's flaky `eth_estimateGas`.
  * 2. `estimateContractGas` (`eth_estimateGas`) gives a tight number for
  *    non-FHE txs. Returns estimate × 1.30 floored to the per-function
- *    ceiling. On Base Sepolia public RPC, FHE-heavy calls reject this RPC
+ *    ceiling. On Ethereum Sepolia public RPC, FHE-heavy calls reject this RPC
  *    even when they would succeed (observer daemon hits the same issue);
  *    when that happens we fall back to the ceiling.
  *

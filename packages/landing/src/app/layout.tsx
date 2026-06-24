@@ -22,7 +22,7 @@ const mono = Geist_Mono({
 export const metadata: Metadata = {
   title: "Sigill. Gift cards, sealed.",
   description:
-    "Buy a gift card on Base Sepolia. The chain never sees what you paid, the observer never sees the code. Only your wallet can open the envelope.",
+    "Buy a gift card on Ethereum Sepolia. The chain never sees what you paid, the observer never sees the code. Only your wallet can open the envelope.",
 };
 
 export default function RootLayout({

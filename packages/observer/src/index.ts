@@ -1,9 +1,8 @@
 import { ethers } from "ethers";
-import { FheTypes, type CofheClient, type CofheConfig } from "@cofhe/sdk";
 
 import { config } from "./config";
 import { CUsdcAbi, SigillAbi } from "./abi";
-import { ensureCofheInit } from "./cofhe";
+import { getInstance, userDecryptHandle } from "./fhe";
 import { fulfillOne } from "./fulfill";
 
 const MIN_BOND = ethers.parseEther("0.01");
@@ -18,7 +17,7 @@ async function main() {
   console.log("╔═════════════════════════════════════════════════╗");
   console.log("║   Sigill observer daemon                         ║");
   console.log("╚═════════════════════════════════════════════════╝");
-  console.log(`  network  : base-sepolia`);
+  console.log(`  network  : eth-sepolia`);
   console.log(`  observer : ${wallet.address}`);
   console.log(`  sigill   : ${config.sigillAddress}`);
   console.log(`  cUSDC    : ${config.cUSDCAddress}`);
@@ -43,10 +42,11 @@ async function main() {
     `  unwrapper: ${isUnwrapper ? "this wallet ✓" : `${unwrapperOnChain} (not us — skipping unwrap watch)`}`,
   );
 
-  // Init cofhe client once — subsequent calls are no-ops for the same wallet.
-  console.log("  cofhe    : initialising…");
-  const client = await ensureCofheInit(wallet);
-  console.log("  cofhe    : ready\n");
+  // Init the Zama FHEVM relayer instance once (singleton, no on-chain permit —
+  // decrypt authorization is a per-request EIP-712 signed by this wallet).
+  console.log("  fhevm    : initialising…");
+  await getInstance();
+  console.log("  fhevm    : ready\n");
 
   // Start at the current head — only new orders placed after boot are picked
   // up. Orders placed during downtime stay Pending until their deadline and
@@ -69,7 +69,7 @@ async function main() {
     stopping = true;
   });
 
-  // Lag the queryFilter `toBlock` by a few blocks. Base Sepolia's public RPC
+  // Lag the queryFilter `toBlock` by a few blocks. Sepolia's public RPC
   // load-balances across replicas: getBlockNumber may hit one replica that's
   // 1-2 blocks ahead of the one queryFilter lands on, which then rejects with
   // "block range extends beyond current head block". A small confirmation
@@ -106,7 +106,7 @@ async function main() {
           inflight.add(key);
 
           try {
-            await processEvent(args.orderId, sigill, client);
+            await processEvent(args.orderId, sigill, wallet);
           } catch (err) {
             console.error(`[order #${args.orderId}] failed:`, err instanceof Error ? err.message : err);
             inflight.delete(key);
@@ -129,7 +129,7 @@ async function main() {
             inflight.add(key);
 
             try {
-              await processUnwrap(args.unwrapId, BigInt(args.encAmountHandle), args.from, cUSDC, client);
+              await processUnwrap(args.unwrapId, BigInt(args.encAmountHandle), args.from, cUSDC, wallet);
             } catch (err) {
               console.error(`[unwrap #${args.unwrapId}] failed:`, err instanceof Error ? err.message : err);
               inflight.delete(key);
@@ -152,7 +152,7 @@ async function main() {
 async function processEvent(
   orderId: bigint,
   sigill: ethers.Contract,
-  client: CofheClient<CofheConfig>,
+  wallet: ethers.Wallet,
 ) {
   const order = await sigill.getOrder(orderId);
   const status = Number(order.status);
@@ -168,7 +168,7 @@ async function processEvent(
       status,
     },
     sigill,
-    client,
+    wallet,
   );
   if (result === null) {
     // FHE network hasn't produced plaintexts yet. Drop from inflight so the
@@ -182,24 +182,23 @@ async function processUnwrap(
   handle: bigint,
   recipient: string,
   cUSDC: ethers.Contract,
-  client: CofheClient<CofheConfig>,
+  wallet: ethers.Wallet,
 ) {
   const prefix = `[unwrap #${unwrapId}]`;
   console.log(`${prefix} requested by ${recipient} — decrypting handle…`);
 
+  // The unwrap debit handle is ACL-granted to the unwrapper by the cUSDC
+  // contract, so userDecrypt must name cUSDC as the holding contract.
   let plain: bigint | null = null;
   for (let i = 1; i <= 10; i++) {
     try {
-      const result = await client
-        .decryptForView(handle, FheTypes.Uint64)
-        .withPermit()
-        .execute();
+      const result = await userDecryptHandle(wallet, handle, config.cUSDCAddress);
       if (result !== undefined && result !== null) {
-        plain = result as bigint;
+        plain = result;
         break;
       }
     } catch {
-      // CoFHE returns "not yet decrypted" while threshold network is processing
+      // The relayer/KMS may still be processing; retry until it resolves.
     }
     if (i < 10) await new Promise((r) => setTimeout(r, 3_000));
   }

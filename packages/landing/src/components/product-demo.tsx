@@ -9,7 +9,7 @@ const steps = [
   {
     n: "01",
     title: "Pick a card",
-    body: "App Store & iTunes is live today; Netflix, Spotify, Google Play, Xbox, PlayStation, Steam, and Roblox are queued behind it. Whichever you pick, the product ID is encrypted in your browser before it ever touches Base.",
+    body: "App Store & iTunes is live today; Netflix, Spotify, Google Play, Xbox, PlayStation, Steam, and Roblox are queued behind it. Whichever you pick, the product ID is encrypted in your browser before it ever touches Ethereum.",
   },
   {
     n: "02",
@@ -19,7 +19,7 @@ const steps = [
   {
     n: "03",
     title: "Open the envelope",
-    body: "A bonded observer fulfils the order, pins an AES-encrypted code to IPFS, and wraps the AES key to your wallet. Only you can unseal it.",
+    body: "A bonded observer fulfils the order, pins an AES-encrypted code to IPFS, and wraps the AES key to your wallet. Only you can perform user decryption (EIP-712) to read it.",
   },
 ];
 

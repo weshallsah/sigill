@@ -2,7 +2,7 @@ import { task } from 'hardhat/config'
 import { HardhatRuntimeEnvironment } from 'hardhat/types'
 import { saveDeployment } from './utils'
 
-task('deploy-usdc', 'Deploy a mintable MockUSDC (used as test USDC on Base Sepolia)').setAction(
+task('deploy-usdc', 'Deploy a mintable MockUSDC (used as test USDC on Ethereum Sepolia)').setAction(
 	async (_, hre: HardhatRuntimeEnvironment) => {
 		const { ethers, network } = hre
 		const [deployer] = await ethers.getSigners()

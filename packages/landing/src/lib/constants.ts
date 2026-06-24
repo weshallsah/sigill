@@ -8,15 +8,15 @@ export const BRAND_NAME = "Sigill";
 // ─── External URLs ─────────────────────────────────────────────────
 export const GITHUB_URL = "https://github.com/vwakesahu/fhe-giftcards";
 export const APP_URL = "https://app.sigill.store";
-export const ZAMA_URL = "https://zama.io";
+export const ZAMA_URL = "https://www.zama.ai";
 
-// Base Sepolia explorer addresses (from the monorepo README).
+// Ethereum Sepolia explorer addresses (from the monorepo README).
 export const BASESCAN = {
   sigill:
-    "https://sepolia.basescan.org/address/0xb302566eA948f2039Cf6f8a30719F56a93e49Ab4",
+    "https://sepolia.etherscan.io/address/0xb302566eA948f2039Cf6f8a30719F56a93e49Ab4",
   cUSDC:
-    "https://sepolia.basescan.org/address/0x285b239fc9fE8B100d0Cb865cb44BdB166f81977",
-  usdc: "https://sepolia.basescan.org/address/0xe29d70400026d77a790a8e483168b94d6e36424f",
+    "https://sepolia.etherscan.io/address/0x285b239fc9fE8B100d0Cb865cb44BdB166f81977",
+  usdc: "https://sepolia.etherscan.io/address/0xe29d70400026d77a790a8e483168b94d6e36424f",
 };
 
 // ─── Product mock data (matches packages/app/src/lib/contracts.ts) ─

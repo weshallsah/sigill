@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.25;
+pragma solidity ^0.8.27;
 
-import "@zamaprotocol/cofhe-contracts/FHE.sol";
+import {FHE, euint64, euint128, externalEuint64, externalEuint128} from "@fhevm/solidity/lib/FHE.sol";
 import "./ConfidentialERC20.sol";
 import {Observer} from "./Observer.sol";
 
@@ -17,6 +17,9 @@ import {Observer} from "./Observer.sol";
 ///           2. confirmOrder: buyer has approved cUSDC for exactly that
 ///              total. Contract pulls the allowance, FHE.eq-verifies it
 ///              against the stored total, refunds in-place on mismatch.
+/// @dev Ported to Zama FHEVM: encrypted inputs are `externalEuintXX + bytes
+///      inputProof`. `Observer` inherits `ZamaEthereumConfig`, so `Sigill`
+///      picks up the FHEVM coprocessor configuration transitively.
 contract Sigill is Observer {
     mapping(address => uint256[]) private myOrder;
 
@@ -28,15 +31,18 @@ contract Sigill is Observer {
     }
 
     /// @notice Step 1: get a quote. Both productId and amount come in as
-    ///         InEuint64 (ciphertext + zk proof signed by msg.sender) so the
-    ///         buyer's choice never appears in calldata as plaintext. The
+    ///         `externalEuint64` handles covered by a single `inputProof`
+    ///         (ciphertext + zk proof produced by the buyer in the browser) so
+    ///         the buyer's choice never appears in calldata as plaintext. The
     ///         contract returns the encrypted total handle via OrderQuoted;
     ///         buyer unseals it and approves cUSDC for exactly that amount.
-    function quoteOrder(InEuint64 calldata encProductId, address observerAddress, InEuint64 calldata encAmount)
-        external
-        returns (uint256 pendingId)
-    {
-        return _quoteOrder(encProductId, observerAddress, encAmount);
+    function quoteOrder(
+        externalEuint64 encProductId,
+        address observerAddress,
+        externalEuint64 encAmount,
+        bytes calldata inputProof
+    ) external returns (uint256 pendingId) {
+        return _quoteOrder(encProductId, observerAddress, encAmount, inputProof);
     }
 
     /// @notice Step 2: confirm after approving cUSDC for the quoted total.
@@ -45,8 +51,10 @@ contract Sigill is Observer {
     }
 
     /// @notice Observer delivers the gift-card code and claims the escrowed cUSDC.
-    function fulfillOrder(uint256 orderId, InEuint128 calldata encAesKey, string calldata ipfsCid) external {
-        _fulfillOrder(orderId, encAesKey, ipfsCid);
+    function fulfillOrder(uint256 orderId, externalEuint128 encAesKey, bytes calldata inputProof, string calldata ipfsCid)
+        external
+    {
+        _fulfillOrder(orderId, encAesKey, inputProof, ipfsCid);
     }
 
     /// @notice Observer honestly declines the order (e.g. payment undercut the

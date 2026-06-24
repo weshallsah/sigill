@@ -9,7 +9,6 @@ import { ArrowLeft, Copy, Check, Lock, ExternalLink } from "lucide-react";
 import { toast } from "sonner";
 
 import { addresses, sigillAbi, ORDER_STATUS } from "@/lib/contracts";
-import { FheTypes } from "@cofhe/sdk";
 
 import { ensureCofheConnected } from "@/lib/cofhe";
 import { shortAddr, shortHandle } from "@/lib/format";
@@ -195,15 +194,17 @@ function RevealPanel({
       const client = await ensureCofheConnected(publicClient as any, walletClient as any);
 
       toast.message("Decrypting AES key");
+      // The AES-key handle (euint128) was allowThis'd by Sigill at fulfilment
+      // and FHE.allow'd to the buyer, so decrypt it against the Sigill address.
       let aesKeyValue: bigint | null = null;
       for (let i = 0; i < 10; i++) {
         try {
-          const result = await client
-            .decryptForView(order.encAesKey, FheTypes.Uint128)
-            .withPermit()
-            .execute();
+          const result = await client.decryptHandle(
+            order.encAesKey,
+            addresses.sigill,
+          );
           if (result !== undefined && result !== null) {
-            aesKeyValue = result as bigint;
+            aesKeyValue = result;
             break;
           }
         } catch {
@@ -502,12 +503,12 @@ function Metadata({
       let value: bigint | null = null;
       for (let i = 0; i < 10; i++) {
         try {
-          const result = await client
-            .decryptForView(order.encPaid, FheTypes.Uint64)
-            .withPermit()
-            .execute();
+          const result = await client.decryptHandle(
+            order.encPaid,
+            addresses.sigill,
+          );
           if (result !== undefined && result !== null) {
-            value = result as bigint;
+            value = result;
             break;
           }
         } catch {

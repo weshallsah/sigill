@@ -15,7 +15,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const pkgRoot = join(here, "..");
 dotenvConfig({ path: join(pkgRoot, ".env") });
 
-const depPath = join(pkgRoot, "deployments/base-sepolia.json");
+const depPath = join(pkgRoot, "deployments/eth-sepolia.json");
 if (!existsSync(depPath)) {
   console.error(`✗ ${depPath} missing — run \`make deploy\` first`);
   process.exit(1);
@@ -27,7 +27,8 @@ if (!sigillAddr) {
   process.exit(1);
 }
 
-const rpcUrl = process.env.BASE_SEPOLIA_RPC_URL || "https://sepolia.base.org";
+const rpcUrl =
+  process.env.SEPOLIA_RPC_URL || "https://ethereum-sepolia-rpc.publicnode.com";
 const provider = new ethers.JsonRpcProvider(rpcUrl);
 
 // Per-slot flat fee in cUSDC base units (6 decimals). OBSERVER_FEES /

@@ -16,9 +16,11 @@ function opt(key: string, fallback: string): string {
 
 export const config = {
   privateKey: req("OBSERVER_PRIVATE_KEY"),
-  rpcUrl: req("BASE_SEPOLIA_RPC_URL"),
+  // Ethereum Sepolia (chainId 11155111) — Zama FHEVM relayer is deployed here.
+  rpcUrl: req("SEPOLIA_RPC_URL"),
+  chainId: 11155111,
   sigillAddress: req("SIGILL_ADDRESS") as `0x${string}`,
   cUSDCAddress: req("CUSDC_ADDRESS") as `0x${string}`,
   pollIntervalMs: Number(opt("POLL_INTERVAL_MS", "10000")),
-  explorer: "https://sepolia.basescan.org",
+  explorer: "https://sepolia.etherscan.io",
 } as const;

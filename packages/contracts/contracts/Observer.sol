@@ -1,9 +1,16 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.24;
-import "@zamaprotocol/cofhe-contracts/FHE.sol";
+pragma solidity ^0.8.27;
+
+import {FHE, euint64, euint128, ebool, externalEuint64, externalEuint128} from "@fhevm/solidity/lib/FHE.sol";
+import {ZamaEthereumConfig} from "@fhevm/solidity/config/ZamaConfig.sol";
 import "./ConfidentialERC20.sol";
 
-contract Observer {
+/// @dev Ported from Zama CoFHE to Zama FHEVM. Encrypted inputs arrive as
+///      `externalEuintXX + bytes inputProof`; `FHE.fromExternal` replaces
+///      `FHE.asEuintXX(InEuintXX)`; `FHE.ge` replaces `FHE.gte`; the fee maths
+///      uses a scalar divisor (Zama cannot divide by a ciphertext). The
+///      per-handle ACL model and the privacy guarantees are unchanged.
+contract Observer is ZamaEthereumConfig {
     event ObserverRegistered(address, uint256);
     event OrderInProccessed(
         uint256 indexed orderId,
@@ -20,7 +27,7 @@ contract Observer {
     event OrderRejected(uint256 indexed orderId, string reason);
     event OrderRefunded(uint256 indexed orderId);
     // Buyer-side listens for this to learn the encrypted total handle, unseals
-    // it via `cofhe-sdk`, then approves cUSDC for exactly that plaintext amount.
+    // it via the Zama relayer SDK, then approves cUSDC for exactly that plaintext amount.
     event OrderQuoted(
         uint256 indexed pendingId,
         address indexed buyer,
@@ -157,23 +164,25 @@ contract Observer {
     ///         platformFee) and stash it. Emits OrderQuoted with the handle
     ///         so the buyer's frontend can unseal it and prepare the approve.
     ///
-    ///         Both productId and amount come in as InEuint64 (ciphertext +
-    ///         zk proof signed by msg.sender) so they never appear in
+    ///         Both productId and amount come in as `externalEuint64` handles
+    ///         (covered by a single `inputProof`) so they never appear in
     ///         calldata as plaintext. The buyer's encrypted product handle
     ///         gets ACL'd to the observer here, and the observer decrypts
-    ///         it off-chain at fulfilment via `cofhe-sdk`. Product catalog
+    ///         it off-chain at fulfilment via the relayer SDK. Product catalog
     ///         enforcement moves to the observer's PRODUCT_MAP — unknown
     ///         products get rejected at `_fulfillOrder` and the buyer is
     ///         refunded same-tx, identical to today's misquote behaviour.
-    function _quoteOrder(InEuint64 calldata encProductId, address observerAddress, InEuint64 calldata encAmount)
-        internal
-        returns (uint256 pendingId)
-    {
+    function _quoteOrder(
+        externalEuint64 encProductId,
+        address observerAddress,
+        externalEuint64 encAmount,
+        bytes calldata inputProof
+    ) internal returns (uint256 pendingId) {
         require(observerBondAmount[observerAddress] >= MIN_BOND_AMOUNT, "Observer not bonded");
         require(observerDetails[observerAddress].slotLeft > 0, "Observers queue is full");
 
-        euint64 productId = FHE.asEuint64(encProductId);
-        euint64 price = FHE.asEuint64(encAmount);
+        euint64 productId = FHE.fromExternal(encProductId, inputProof);
+        euint64 price = FHE.fromExternal(encAmount, inputProof);
 
         // Observer needs decrypt permission on the productId so they can
         // route it through PRODUCT_MAP at fulfillment. Contract keeps a
@@ -182,7 +191,8 @@ contract Observer {
         FHE.allow(productId, observerAddress);
 
         euint64 observerFee = FHE.asEuint64(observerDetails[observerAddress].observerFees);
-        euint64 platformFee = FHE.div(FHE.mul(price, FHE.asEuint64(uint64(PLATFORM_FEE))), FHE.asEuint64(uint64(10000)));
+        // Scalar divisor: Zama cannot divide by a ciphertext. price * 25 / 10000 == 0.25%.
+        euint64 platformFee = FHE.div(FHE.mul(price, FHE.asEuint64(uint64(PLATFORM_FEE))), uint64(10000));
         euint64 total = FHE.add(FHE.add(price, observerFee), platformFee);
 
         FHE.allowThis(total);
@@ -296,13 +306,15 @@ contract Observer {
         }
     }
 
-    function _fulfillOrder(uint256 orderId, InEuint128 calldata encAesKey, string calldata ipfsCid) internal {
+    function _fulfillOrder(uint256 orderId, externalEuint128 encAesKey, bytes calldata inputProof, string calldata ipfsCid)
+        internal
+    {
         Order storage order = orders[orderId];
         require(msg.sender == order.observer, "Not observer");
         require(order.status == Status.Pending, "Not pending");
         require(block.timestamp <= order.deadline, "Deadline passed");
 
-        euint128 aesKey = FHE.asEuint128(encAesKey);
+        euint128 aesKey = FHE.fromExternal(encAesKey, inputProof);
         FHE.allowThis(aesKey);
         FHE.allow(aesKey, order.buyer);
         observerDetails[msg.sender].slotLeft++;

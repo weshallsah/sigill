@@ -11,7 +11,7 @@ Three parties, three different cost structures.
 The relay is the active participant: every order costs them gas, capital, and time. Concretely, each fulfilment requires:
 
 1. **Capital outlay.** They pay Reloadly in fiat (or stable rails) for the actual card *before* they receive the cUSDC escrow. That capital is locked from `placeOrder` to `claimUnwrap` — usually a few minutes, but they need a working float to handle concurrent orders.
-2. **Gas.** `fulfillOrder` is an FHE-heavy tx (~700k gas observed on Base Sepolia). Plus `requestUnwrap` + `claimUnwrap` later when they cash out. On Base mainnet at typical gas prices that's roughly $0.30–$0.80 per order.
+2. **Gas.** `fulfillOrder` is an FHE-heavy tx (~700k gas observed on Ethereum Sepolia). Plus `requestUnwrap` + `claimUnwrap` later when they cash out. On Ethereum mainnet at typical gas prices that's roughly $0.30–$0.80 per order.
 3. **Bond.** 0.01 ETH locked while registered. At ETH ≈ $4000 that's $40 of capital sitting idle, amortised across all orders the observer ever fulfils.
 4. **Slashing risk.** Miss a deadline, lose 50% of bond. Today that's $20. Independent of order size.
 5. **Infra.** Hosting (~$5–10/month for a small Railway instance), RPC quota, monitoring.
@@ -25,7 +25,7 @@ Protocol-level costs are smaller but real:
 
 - Frontend hosting (Vercel) and observability.
 - Audits when contracts are mainnet-bound. One-time but expensive.
-- Ongoing dev. New SDK migrations (like this wave's `cofhejs` → `@cofhe/sdk` forced move) cost engineering time.
+- Ongoing dev. New SDK migrations (like migrating to `@zama-fhe/relayer-sdk`) cost engineering time.
 - Liquidity for bootstrapping. In early days with few buyers, observers won't hit break-even on volume. Protocol may need to subsidise revenue to keep relays online.
 
 ### Buyer
@@ -72,7 +72,7 @@ Two changes we're considering:
 
 ## Worked examples
 
-Numbers below assume ETH ≈ $4000 and Base mainnet gas ≈ 1 gwei.
+Numbers below assume ETH ≈ $4000 and Ethereum mainnet gas ≈ 1 gwei.
 
 ### Buyer wants a $5 Amazon US gift card
 
@@ -131,7 +131,7 @@ Better margin in absolute terms. Protocol takes 0.34% of the order. Buyer pays a
 - **Where does the protocol fee actually go?** Treasury contract owned by a multisig is the obvious answer for now. Eventually a DAO or a permanent burn sink (deflationary) — undecided.
 - **Subsidies in the bootstrap phase.** Sigill probably wants to fund observer revenue out of treasury for the first N orders to bootstrap the relay market. Mechanism: rebate to the observer's bond on successful fulfilment, paid from treasury, capped per observer.
 - **How does the observer publish their fee?** Two options. Inline in `Observer` struct (cheap to read, expensive to update). Off-chain signed message indexed by the app (cheap to update, requires app to verify signature on display). We'll start with inline since the gas cost is one-time at registration.
-- **Disputes.** Today the buyer has no recourse if the observer delivers an invalid code. The redemption code is unsealable only by the buyer, so observer can't be challenged on-chain. Possible future: optional buyer attestation that releases the bond gradually rather than immediately on `claimUnwrap`. Not in scope for the initial fee model.
+- **Disputes.** Today the buyer has no recourse if the observer delivers an invalid code. The redemption code is decryptable only by the buyer (via user decryption/EIP-712), so the observer can't be challenged on-chain. Possible future: optional buyer attestation that releases the bond gradually rather than immediately on `claimUnwrap`. Not in scope for the initial fee model.
 - **Reloadly margin volatility.** Reloadly pricing isn't fixed; some products carry a 5–8% wholesale spread, others 2–3%. Observer needs to either price per-product or run with a buffer. Probably the latter is simpler.
 - **Reputation field is currently broken on-chain.** The `sucessRate` accumulator in `Observer.sol`'s `_fulfillOrder` cancels out its own precision multiplier (`(completed * 1e6) / (orderIndex * 1e6 - reject)`), so it collapses to ~1 for any observer with at least one fulfilment. The app sidesteps this by reading `getOrderCompleted(addr)` directly and showing the absolute count. Fix is one line in the contract; needs a redeploy. Until then, the rate-based ranking proposed above can't be enforced — we have count, not rate. Address before reputation-weighted routing ships.
 

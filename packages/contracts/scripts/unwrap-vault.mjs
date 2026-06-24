@@ -6,18 +6,27 @@
  * Two of its owner private keys are needed to satisfy the threshold.
  *
  * Flow:
- *   1. Initialise @cofhe/sdk with one of the owner keys as the API signer,
- *      and bind the encrypted input to the Safe address via setAccount().
- *      The verifier signs the proof for sender=safe; at execTransaction time
- *      msg.sender will be the Safe, so the on-chain verifier check passes.
- *   2. Encrypt the requested amount (cUSDC base units, 6 decimals) as InEuint64.
- *   3. Build a Safe v1.4 execTransaction calling cUSDC.requestUnwrap(encAmount).
+ *   1. Build a Zama FHEVM relayer-SDK instance (node entry — no WASM bootstrap)
+ *      and create the encrypted input bound to (cUSDC, Safe). The proof is
+ *      signed for sender=Safe; at execTransaction time msg.sender will be the
+ *      Safe, so the on-chain FHE.fromExternal verifier check passes.
+ *   2. Encrypt the requested amount (cUSDC base units, 6 decimals) as an
+ *      externalEuint64 → { handle, inputProof }.
+ *   3. Build a Safe v1.4 execTransaction calling
+ *      cUSDC.requestUnwrap(handle, inputProof).
  *   4. Sign the Safe tx hash with both owner keys; concat signatures sorted
  *      by signer address (Safe spec).
  *   5. Submit execTransaction from any wallet (owner1 here, gas-payer).
  *   6. The cUSDC.unwrapper EOA (currently obs1) listens for UnwrapRequested
  *      and finalises via claimUnwrap, transferring plaintext USDC to the Safe.
  *   7. Read USDC.balanceOf(safe) before vs after.
+ *
+ * Uses the Zama FHEVM relayer SDK node entry directly (mirrors
+ * packages/observer/src/fhe.ts):
+ *   - createInstance({ ...SepoliaConfig, network: rpcUrl }) +
+ *     createEncryptedInput(CUSDC, VAULT).add64(AMOUNT).encrypt() builds the
+ *     bound, proven encrypted input.
+ *   - requestUnwrap(externalEuint64 handle, bytes inputProof) consumes it.
  *
  * Usage:
  *   SAFE_OWNER_KEY_1=0x...  SAFE_OWNER_KEY_2=0x...                          \
@@ -38,10 +47,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { config as dotenvConfig } from "dotenv";
 
-import { createCofheConfig, createCofheClient } from "@cofhe/sdk/node";
-import { Ethers6Adapter } from "@cofhe/sdk/adapters";
-import { Encryptable } from "@cofhe/sdk";
-import { chains } from "@cofhe/sdk/chains";
+import { createInstance, SepoliaConfig } from "@zama-fhe/relayer-sdk/node";
 
 const here = dirname(fileURLToPath(import.meta.url));
 dotenvConfig({ path: join(here, "../.env") });
@@ -73,14 +79,14 @@ if (!KEY1 || !KEY2) {
 }
 
 const dep = JSON.parse(
-  readFileSync(join(here, "../deployments/base-sepolia.json"), "utf8"),
+  readFileSync(join(here, "../deployments/eth-sepolia.json"), "utf8"),
 );
 const CUSDC = dep.ConfidentialERC20;
 const USDC = process.env.USDC_ADDRESS;
 
-const provider = new ethers.JsonRpcProvider(
-  process.env.BASE_SEPOLIA_RPC_URL || "https://sepolia.base.org",
-);
+const rpcUrl =
+  process.env.SEPOLIA_RPC_URL || "https://ethereum-sepolia-rpc.publicnode.com";
+const provider = new ethers.JsonRpcProvider(rpcUrl);
 const owner1 = new ethers.Wallet(KEY1, provider);
 const owner2 = new ethers.Wallet(KEY2, provider);
 
@@ -166,24 +172,25 @@ if (!ownerSet.has(owner1.address.toLowerCase()) || !ownerSet.has(owner2.address.
   throw new Error("one of the provided keys is not a Safe owner");
 }
 
-// Encrypt unwrap amount, bound to the Safe.
-const cofheConfig = createCofheConfig({ supportedChains: [chains.baseSepolia] });
-const cofheClient = createCofheClient(cofheConfig);
-const { publicClient, walletClient } = await Ethers6Adapter(provider, owner1);
-await cofheClient.connect(publicClient, walletClient);
-const [encAmount] = await cofheClient
-  .encryptInputs([Encryptable.uint64(AMOUNT)])
-  .setAccount(VAULT)
-  .execute();
+// Encrypt unwrap amount, bound to (cUSDC, Safe). The node entry of the relayer
+// SDK accepts an RPC URL string for `network`; SepoliaConfig carries the rest.
+// userAddress = the Safe, since msg.sender at execTransaction time is the Safe.
+const toHex = (v) =>
+  typeof v === "string" ? (v.startsWith("0x") ? v : "0x" + v) : ethers.hexlify(v);
+const fhevm = await createInstance({ ...SepoliaConfig, network: rpcUrl });
+const enc = await fhevm
+  .createEncryptedInput(CUSDC, VAULT)
+  .add64(AMOUNT)
+  .encrypt();
+const encHandle = toHex(enc.handles[0]);
+const encProof = toHex(enc.inputProof);
 
 const cUSDCIface = new ethers.Interface([
-  "function requestUnwrap((uint256 ctHash, uint8 securityZone, uint8 utype, bytes signature) encAmount) returns (uint256)",
+  "function requestUnwrap(bytes32 encAmount, bytes inputProof) returns (uint256)",
   "event UnwrapRequested(uint256 indexed unwrapId, address indexed from, uint256 encAmountHandle)",
   "event UnwrapClaimed(uint256 indexed unwrapId, address indexed to, uint256 amount)",
 ]);
-const data = cUSDCIface.encodeFunctionData("requestUnwrap", [
-  [encAmount.ctHash, encAmount.securityZone, encAmount.utype, encAmount.signature],
-]);
+const data = cUSDCIface.encodeFunctionData("requestUnwrap", [encHandle, encProof]);
 
 const ZERO = ethers.ZeroAddress;
 const nonce = await safe.nonce();
@@ -207,7 +214,7 @@ const tx = await new ethers.Contract(VAULT, SAFE_ABI, owner1).execTransaction(
   CUSDC, 0n, data, 0, 0n, 0n, 0n, ZERO, ZERO, signatures,
   { gasLimit: 1_500_000n },
 );
-console.log(`  tx: https://sepolia.basescan.org/tx/${tx.hash}`);
+console.log(`  tx: https://sepolia.etherscan.io/tx/${tx.hash}`);
 const receipt = await tx.wait();
 if (receipt.status !== 1) throw new Error("Safe execTransaction reverted");
 

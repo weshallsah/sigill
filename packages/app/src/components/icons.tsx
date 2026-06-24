@@ -91,7 +91,12 @@ export function ZamaStar({
   );
 }
 
-export function BaseSepoliaIcon({
+/**
+ * Ethereum Sepolia chain mark — the Ethereum diamond on a rounded square.
+ * (Renamed from BaseSepoliaIcon after the Base Sepolia → Ethereum Sepolia
+ * migration.)
+ */
+export function SepoliaIcon({
   size = 16,
   ...props
 }: { size?: number } & SVGProps<SVGSVGElement>) {
@@ -99,15 +104,20 @@ export function BaseSepoliaIcon({
     <svg
       width={size}
       height={size}
-      viewBox="0 0 249 249"
+      viewBox="0 0 256 256"
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
       {...props}
     >
-      <path
-        d="M0 19.671C0 12.9332 0 9.56425 1.26956 6.97276C2.48511 4.49151 4.49151 2.48511 6.97276 1.26956C9.56425 0 12.9332 0 19.671 0H229.329C236.067 0 239.436 0 242.027 1.26956C244.508 2.48511 246.515 4.49151 247.73 6.97276C249 9.56425 249 12.9332 249 19.671V229.329C249 236.067 249 239.436 247.73 242.027C246.515 244.508 244.508 246.515 242.027 247.73C239.436 249 236.067 249 229.329 249H19.671C12.9332 249 9.56425 249 6.97276 247.73C4.49151 246.515 2.48511 244.508 1.26956 242.027C0 239.436 0 236.067 0 229.329V19.671Z"
-        fill="#0000FF"
-      />
+      <rect width="256" height="256" rx="48" fill="#627EEA" />
+      <g fill="#FFFFFF">
+        <path opacity="0.6" d="M128 40v65.5l55.4 24.8L128 40Z" />
+        <path d="M128 40 72.6 130.3 128 105.5V40Z" />
+        <path opacity="0.6" d="M128 172.9v44.1l55.4-76.7L128 172.9Z" />
+        <path d="M128 217v-44.1l-55.4-32.6L128 217Z" />
+        <path opacity="0.2" d="m128 162.6 55.4-32.3L128 105.5v57.1Z" />
+        <path opacity="0.6" d="M72.6 130.3 128 162.6v-57.1l-55.4 24.8Z" />
+      </g>
     </svg>
   );
 }

@@ -1,23 +1,17 @@
 # Sigill
 
-Private checkout using FHE on Base Sepolia. You buy a gift card, and nobody on-chain can see what you bought, how much you paid, or the code you got back.
+Private checkout using FHE on Ethereum Sepolia. You buy a gift card, and nobody on-chain can see what you bought, how much you paid, or the code you got back.
 
 Live at **[sigill.store](https://www.sigill.store/)**. App at **[app.sigill.store](https://app.sigill.store/)**. Walkthrough videos: **Wave 2** [youtu.be/g_jdN4tMQio](https://youtu.be/g_jdN4tMQio), **Wave 3** [youtu.be/bByseZNlY2o](https://youtu.be/bByseZNlY2o), **Wave 4** [youtu.be/W8zUIEEb8uo](https://youtu.be/W8zUIEEb8uo), **Wave 5** [youtu.be/Ucd8nTsQXkY](https://youtu.be/Ucd8nTsQXkY).
 
-**Deployed on Base Sepolia**
+**Deployed on Ethereum Sepolia**
 
-- Sigill: [`0xb302…9Ab4`](https://sepolia.basescan.org/address/0xb302566eA948f2039Cf6f8a30719F56a93e49Ab4)
-- cUSDC (ConfidentialERC20): [`0x285b…1977`](https://sepolia.basescan.org/address/0x285b239fc9fE8B100d0Cb865cb44BdB166f81977)
-- USDC (Mock on Base Sepolia): [`0xe29D…424F`](https://sepolia.basescan.org/address/0xe29d70400026d77a790a8e483168b94d6e36424f)
+- Sigill: [`0xb302…9Ab4`](https://sepolia.etherscan.io/address/0xb302566eA948f2039Cf6f8a30719F56a93e49Ab4)
+- cUSDC (ConfidentialERC20): [`0x285b…1977`](https://sepolia.etherscan.io/address/0x285b239fc9fE8B100d0Cb865cb44BdB166f81977)
+- USDC (Mock on Ethereum Sepolia): [`0xe29D…424F`](https://sepolia.etherscan.io/address/0xe29d70400026d77a790a8e483168b94d6e36424f)
 
 <p>
-  Powered by
-  <a href="https://zama.io">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="packages/landing/public/zama.svg">
-      <img alt="Zama" src="packages/landing/public/zama-dark.svg" height="22">
-    </picture>
-  </a>
+  Powered by <a href="https://www.zama.ai">Zama FHEVM</a>
 </p>
 
 ## Why Sigill?
@@ -38,10 +32,10 @@ Your browser seals the inputs with FHE. You wrap some USDC into a confidential t
 
 1. Buyer wraps USDC into cUSDC (a confidential ERC-20).
 2. Buyer encrypts productId + amount client-side, then calls `quoteOrder(encProductId, observer, encAmount)`. Both fields enter as `InEuint64` so neither appears in calldata as plaintext. The contract computes the encrypted total (`price + observerFee + 0.25% platformFee`), stores it under a `pendingId` with a 5-minute TTL, and emits the handle.
-3. Buyer unseals the quoted total locally, re-encrypts it as the cUSDC `approve` amount, and submits the approve.
+3. Buyer performs user decryption (EIP-712) on the quoted total locally, re-encrypts it as the cUSDC `approve` amount, and submits the approve.
 4. Buyer calls `confirmOrder(pendingId)`. Sigill pulls the allowance and FHE.eq-verifies it against the stored quote. Mismatch zeros the escrow and refunds in-place silently.
 5. The picked observer has FHE decryption permission on just the product ID and the paid amount. They confirm the payment covers the price, buy the card from Reloadly, AES-encrypt the code, pin the ciphertext to IPFS, and FHE-wrap the AES key so only the buyer can open it. The escrowed cUSDC splits at `fulfillOrder`: observer gets `encPaid - platformFee`, treasury gets `platformFee`, both encrypted transfers in the same tx.
-6. Buyer unseals the AES key through FHE, fetches the ciphertext from IPFS, AES-decrypts, reads the code locally. Observer later `unwrap`s their cUSDC back to plain USDC whenever they want.
+6. Buyer performs user decryption (EIP-712) on the AES key via Zama FHEVM, fetches the ciphertext from IPFS, AES-decrypts, reads the code locally. Observer later `unwrap`s their cUSDC back to plain USDC whenever they want.
 
 Explorer only ever sees opaque handles. IPFS only ever sees gibberish. The amount that moved between buyer and observer is an encrypted balance update, so nobody watching the chain can tell how much changed hands.
 
@@ -49,12 +43,12 @@ Explorer only ever sees opaque handles. IPFS only ever sees gibberish. The amoun
 
 ```
 packages/
-  contracts/   Hardhat + Solidity + Zama CoFHE (multi-observer Sigill,
+  contracts/   Hardhat + Solidity + Zama FHEVM (multi-observer Sigill,
                ConfidentialERC20)
   landing/     Next.js marketing site
-  app/         Next.js dApp (wagmi + RainbowKit + @cofhe/sdk/web)
+  app/         Next.js dApp (wagmi + RainbowKit + @zama-fhe/relayer-sdk/web)
   observer/    Node daemon that watches OrderInProccessed / OrderInQueued
-               + UnwrapRequested, decrypts off-chain via @cofhe/sdk/node,
+               + UnwrapRequested, decrypts off-chain via @zama-fhe/relayer-sdk/node,
                buys from Reloadly, fulfils on-chain
 ```
 
@@ -72,16 +66,16 @@ What you'll need to fill in:
 
 | File | Keys | Where to get them |
 |---|---|---|
-| `packages/contracts/.env` | `PRIVATE_KEY`, `OBSERVER_PRIVATE_KEY`, `OBSERVER_PRIVATE_KEY_2` | any Base Sepolia wallets funded with test ETH (one deployer + one or two observers) |
-| " | `USDC_ADDRESS` | prefilled, Circle's Base Sepolia USDC. Faucet at [faucet.circle.com](https://faucet.circle.com) |
+| `packages/contracts/.env` | `PRIVATE_KEY`, `OBSERVER_PRIVATE_KEY`, `OBSERVER_PRIVATE_KEY_2` | any Ethereum Sepolia wallets funded with test ETH (one deployer + one or two observers) |
+| " | `USDC_ADDRESS` | prefilled, Circle's Ethereum Sepolia USDC. Faucet at [faucet.circle.com](https://faucet.circle.com) |
 | " | `RELOADLY_CLIENT_ID` + `_SECRET` | [reloadly.com](https://reloadly.com) Sandbox mode (test cards). Live cards: set `RELOADLY_LIVE_CLIENT_ID` + `_SECRET` + `RELOADLY_ENV=live` instead, see `packages/observer/src/giftcard.ts`. |
 | " | `PINATA_JWT`, `PINATA_GATEWAY` | [pinata.cloud](https://pinata.cloud), API Keys |
-| " | `BASE_SEPOLIA_RPC_URL` | the public endpoint is flaky, prefer Alchemy or Infura or QuickNode |
+| " | `SEPOLIA_RPC_URL` | the public endpoint is flaky, prefer Alchemy or Infura or QuickNode |
 | `packages/app/.env.local` | `NEXT_PUBLIC_SIGILL_ADDRESS`, `NEXT_PUBLIC_CUSDC_ADDRESS`, `NEXT_PUBLIC_USDC_ADDRESS` | populated automatically by `make deploy` (via `scripts/sync-env.mjs` reading `cUSDC.underlying()` as truth for USDC) |
 | `packages/observer/.env` | `OBSERVER_FEES` (optional, cUSDC base units, 6 decimals) | flat per-order fee the relay charges. Default `0`. Synced on every daemon startup via `setObserverFees`. obs2 reads `OBSERVER_FEES_2` from `packages/contracts/.env` instead. |
 | `packages/app/.env.local` | `SITE_PASSWORD` (optional) | HTTP Basic Auth gate on the whole dApp via `src/middleware.ts`. Unset = no gate. Set in the hosting env when you want a staged preview behind a single shared password. |
 
-Buyer wallet needs at least 50 USDC (Circle faucet hands out 10 at a time, so run it a few times). Each observer wallet needs at least 0.02 ETH (0.01 bond + gas). The second observer is optional; leave `OBSERVER_PRIVATE_KEY_2` unset to skip it.
+Buyer wallet needs at least 50 USDC (Circle's Ethereum Sepolia faucet hands out 10 at a time, so run it a few times). Each observer wallet needs at least 0.02 ETH (0.01 bond + gas). The second observer is optional; leave `OBSERVER_PRIVATE_KEY_2` unset to skip it.
 
 ## Running stuff
 
@@ -123,7 +117,7 @@ pnpm landing:dev
 | **cUSDC payment amount** | on-chain | **no, encrypted balance update** |
 | **Product ID** | on-chain | **no, FHE, observer-only** |
 | **AES key** | on-chain | **no, FHE, buyer-only** |
-| **Gift card code** | IPFS | **no, AES, needs the FHE-unsealed key** |
+| **Gift card code** | IPFS | **no, AES, needs the FHE user-decrypted key** |
 | IPFS CID | on-chain | yes, but useless without the key |
 
 The wrap step is the only place the buyer touches plaintext USDC. After that, everything flows as encrypted `euint64` balances and allowances.
@@ -159,7 +153,7 @@ struct Order {
 }
 ```
 
-Checkout is two-step. `quoteOrder(encProductId, observer, encAmount)` takes both productId and amount as `InEuint64` ciphertexts so neither value appears in calldata as plaintext (mempool watchers + archive nodes see opaque handles instead of `productId=1, amountUsdc=2_000_000`). The contract computes the encrypted total (`price + observerFee + platformFee`), stores it under a `pendingId` with a 5-minute TTL, and emits `OrderQuoted(pendingId, buyer, observer, productIdHandle, expectedTotalHandle, expiresAt)`. The buyer unseals the total, re-encrypts as the cUSDC approve amount, then calls `confirmOrder(pendingId)`. `confirmOrder` pulls the allowance via `transferFromAllowance`, FHE.eq-verifies it against the stored quote, and silently zeros the escrow plus refunds in-place on mismatch. The buyer can't tamper because the comparison value is contract-computed. Catalog enforcement (which productIds are real) moves to the observer's `PRODUCT_MAP` — unknown products get rejected at fulfillment with the buyer's escrow refunded.
+Checkout is two-step. `quoteOrder(encProductId, inputProof1, observer, encAmount, inputProof2)` takes both productId and amount as `externalEuint64` ciphertexts (each with an `inputProof`) so neither value appears in calldata as plaintext (mempool watchers + archive nodes see opaque handles instead of `productId=1, amountUsdc=2_000_000`). The contract computes the encrypted total (`price + observerFee + platformFee`), stores it under a `pendingId` with a 5-minute TTL, and emits `OrderQuoted(pendingId, buyer, observer, productIdHandle, expectedTotalHandle, expiresAt)`. The buyer performs user decryption (EIP-712) on the total, re-encrypts as the cUSDC approve amount, then calls `confirmOrder(pendingId)`. `confirmOrder` pulls the allowance via `transferFromAllowance`, FHE.eq-verifies it against the stored quote, and silently zeros the escrow plus refunds in-place on mismatch. The buyer can't tamper because the comparison value is contract-computed. Catalog enforcement (which productIds are real) moves to the observer's `PRODUCT_MAP` — unknown products get rejected at fulfillment with the buyer's escrow refunded.
 
 `confirmOrder` emits **`OrderInProccessed`** when the picked observer had a free slot (status `Pending`) or **`OrderInQueued`** when waitlisted behind an earlier order on the same observer (status `Queued`). Once the head order clears, the next queued one auto-promotes to `Pending` with a fresh deadline.
 
@@ -171,7 +165,7 @@ Access control uses `FHE.allow(handle, address)` per value. The observer gets AC
 
 ## The observer
 
-The observer is the off-chain execution layer. It watches the chain, decrypts what it's been granted ACL on via `@cofhe/sdk/node`, and settles gift-card orders. It also acts as the trusted unwrapper for cUSDC (the recipient can self-claim too; the observer is a fallback).
+The observer is the off-chain execution layer. It watches the chain, decrypts what it's been granted ACL on via `@zama-fhe/relayer-sdk/node`, and settles gift-card orders. It also acts as the trusted unwrapper for cUSDC (the recipient can self-claim too; the observer is a fallback).
 
 It's a stateless Node process. Each poll iteration it re-checks on-chain status, so dedupe across restarts is free and there is no database.
 
@@ -184,7 +178,7 @@ Sigill supports multiple observers in parallel. Each has a configurable slot cou
 1. `provider.getBlockNumber()` to find head.
 2. `sigill.queryFilter(OrderInProccessed, …)` and `sigill.queryFilter(OrderInQueued, …)` in parallel, both filtered by this observer's address.
 3. `cUSDC.queryFilter(UnwrapRequested, …)` if this wallet is the registered unwrapper.
-4. For each `Pending` order: decrypt `encProductId` + `encPaid` via `client.decryptForView(...).withPermit()`, validate `paid ≥ unitPrice` (otherwise `rejectOrder`), buy the card from Reloadly, AES-128-GCM the code, pin the ciphertext to IPFS, FHE-encrypt the AES key, call `fulfillOrder(id, encAesKey, cid)`. `Queued` orders are skipped on this iteration; they'll show up as `Pending` once the head clears.
+4. For each `Pending` order: decrypt `encProductId` + `encPaid` via `client.userDecrypt(...)` (EIP-712), validate `paid ≥ unitPrice` (otherwise `rejectOrder`), buy the card from Reloadly, AES-128-GCM the code, pin the ciphertext to IPFS, FHE-encrypt the AES key, call `fulfillOrder(id, encAesKey, cid)`. `Queued` orders are skipped on this iteration; they'll show up as `Pending` once the head clears.
 5. For each pending unwrap: decrypt the debit handle, call `claimUnwrap(id, plain)`.
 
 **Run it**
@@ -222,9 +216,9 @@ To activate another brand, add its Reloadly product ID to `PRODUCT_MAP_LIVE` in 
 
 ## Stack
 
-- **Contracts**: Solidity + [Zama CoFHE](https://github.com/ZamaProtocol), Hardhat
+- **Contracts**: Solidity + [Zama FHEVM](https://github.com/zama-ai/fhevm), Hardhat
 - **Gift cards**: [Reloadly](https://reloadly.com) — sandbox by default, production (real Apple / Netflix / etc. codes) when `RELOADLY_ENV=live`
 - **Storage**: IPFS via [Pinata](https://pinata.cloud)
-- **Network**: Base Sepolia
-- **Frontend**: Next.js, Tailwind v4, shadcn, wagmi + RainbowKit, @cofhe/sdk/web
-- **Observer**: Node (tsx), ethers v6, @cofhe/sdk/node
+- **Network**: Ethereum Sepolia
+- **Frontend**: Next.js, Tailwind v4, shadcn, wagmi + RainbowKit, @zama-fhe/relayer-sdk/web
+- **Observer**: Node (tsx), ethers v6, @zama-fhe/relayer-sdk/node

@@ -11,7 +11,7 @@ import { ethers } from "ethers";
 
 import { config } from "./config";
 import { CUsdcAbi, SigillAbi } from "./abi";
-import { ensureCofheInit } from "./cofhe";
+import { getInstance } from "./fhe";
 import { fulfillOne } from "./fulfill";
 
 const STATUS = ["Pending", "Processing", "Fulfilled", "Refunded", "Rejected", "Queued"];
@@ -54,9 +54,9 @@ async function main() {
     throw new Error(`order ${orderId} deadline already passed; reject it instead`);
   }
 
-  console.log(`  cofhe    : initialising…`);
-  const client = await ensureCofheInit(wallet);
-  console.log(`  cofhe    : ready\n`);
+  console.log(`  fhevm    : initialising…`);
+  await getInstance();
+  console.log(`  fhevm    : ready\n`);
 
   const result = await fulfillOne(
     orderId,
@@ -68,7 +68,7 @@ async function main() {
       status,
     },
     sigill,
-    client,
+    wallet,
   );
 
   if (result === null) {

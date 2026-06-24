@@ -24,13 +24,12 @@ export const assertAddresses = () => {
   getEnvAddress("NEXT_PUBLIC_OBSERVER_ADDRESS");
 };
 
-// Shared InEuintXX tuple shape used by @cofhe/sdk encrypted inputs.
-const InEncStruct = [
-  { name: "ctHash", type: "uint256" },
-  { name: "securityZone", type: "uint8" },
-  { name: "utype", type: "uint8" },
-  { name: "signature", type: "bytes" },
-] as const;
+// Zama FHEVM encrypted inputs are passed as an `externalEuintXX` handle
+// (ABI-encoded as `bytes32`) plus a single `bytes inputProof` covering all
+// handles in the same `createEncryptedInput(...).encrypt()` batch. The handle
+// type alias below documents intent; the proof is a plain `bytes` arg.
+//   externalEuint64  → bytes32
+//   externalEuint128 → bytes32
 
 // ─── USDC / MockUSDC ─────────────────────────────────────
 export const usdcAbi = [
@@ -107,30 +106,48 @@ export const cUSDCAbi = [
     inputs: [{ name: "amount", type: "uint64" }],
     outputs: [],
   },
+  // EOA-facing approve: encrypted amount (externalEuint64 = bytes32) + proof.
   {
     name: "approve",
     type: "function",
     stateMutability: "nonpayable",
     inputs: [
       { name: "spender", type: "address" },
-      {
-        name: "encAmount",
-        type: "tuple",
-        components: InEncStruct,
-      },
+      { name: "encAmount", type: "bytes32" },
+      { name: "inputProof", type: "bytes" },
     ],
-    outputs: [{ type: "uint256" }],
+    outputs: [{ type: "uint256" }], // euint64 handle
+  },
+  {
+    name: "transfer",
+    type: "function",
+    stateMutability: "nonpayable",
+    inputs: [
+      { name: "to", type: "address" },
+      { name: "encAmount", type: "bytes32" },
+      { name: "inputProof", type: "bytes" },
+    ],
+    outputs: [{ name: "transferred", type: "uint256" }],
+  },
+  {
+    name: "transferFrom",
+    type: "function",
+    stateMutability: "nonpayable",
+    inputs: [
+      { name: "from", type: "address" },
+      { name: "to", type: "address" },
+      { name: "encAmount", type: "bytes32" },
+      { name: "inputProof", type: "bytes" },
+    ],
+    outputs: [{ name: "transferred", type: "uint256" }],
   },
   {
     name: "requestUnwrap",
     type: "function",
     stateMutability: "nonpayable",
     inputs: [
-      {
-        name: "encAmount",
-        type: "tuple",
-        components: InEncStruct,
-      },
+      { name: "encAmount", type: "bytes32" },
+      { name: "inputProof", type: "bytes" },
     ],
     outputs: [{ name: "unwrapId", type: "uint256" }],
   },
@@ -167,18 +184,20 @@ export const cUSDCAbi = [
 // ─── Sigill ──────────────────────────────────────────────
 export const sigillAbi = [
   // Step 1 of the two-step checkout. Both productId and amount come in as
-  // InEuint64 ciphertexts so neither appears in calldata as plaintext —
-  // mempool watchers + archive nodes can't tell what was bought or how
-  // much. Returns `pendingId`, emits OrderQuoted with the encrypted total
-  // handle the buyer must unseal and re-encrypt for the cUSDC approve.
+  // externalEuint64 ciphertexts (bytes32 handles) under a single inputProof,
+  // so neither appears in calldata as plaintext — mempool watchers + archive
+  // nodes can't tell what was bought or how much. Returns `pendingId`, emits
+  // OrderQuoted with the encrypted total handle the buyer must decrypt
+  // (userDecrypt) and re-encrypt for the cUSDC approve.
   {
     name: "quoteOrder",
     type: "function",
     stateMutability: "nonpayable",
     inputs: [
-      { name: "encProductId", type: "tuple", components: InEncStruct },
+      { name: "encProductId", type: "bytes32" },
       { name: "observerAddress", type: "address" },
-      { name: "encAmount", type: "tuple", components: InEncStruct },
+      { name: "encAmount", type: "bytes32" },
+      { name: "inputProof", type: "bytes" },
     ],
     outputs: [{ name: "pendingId", type: "uint256" }],
   },
@@ -345,7 +364,7 @@ export const sigillAbi = [
   },
   // Emitted by quoteOrder (step 1). `expectedTotalHandle` is the euint64
   // handle for (amount + observerFee + platformFee) that the buyer must
-  // unseal, then re-encrypt + approve before calling confirmOrder.
+  // decrypt (userDecrypt), then re-encrypt + approve before calling confirmOrder.
   {
     type: "event",
     name: "OrderQuoted",

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.25;
+pragma solidity ^0.8.27;
 
-import "@zamaprotocol/cofhe-contracts/FHE.sol";
+import {FHE, euint64, ebool, externalEuint64} from "@fhevm/solidity/lib/FHE.sol";
+import {ZamaEthereumConfig} from "@fhevm/solidity/config/ZamaConfig.sol";
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 
@@ -11,18 +12,20 @@ import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 ///         operations fail silently (transfer 0) to avoid leaking balances
 ///         through reverts — the same semantics as OpenZeppelin/Zama's
 ///         ConfidentialFungibleToken (ERC-7984).
-contract ConfidentialERC20 {
+/// @dev Ported from Zama CoFHE to Zama FHEVM. Encrypted inputs arrive as
+///      `externalEuint64 + bytes inputProof` (Zama) instead of `InEuint64`
+///      (Zama); `FHE.fromExternal` replaces `FHE.asEuint64(InEuint64)`. The
+///      ACL model (`allow`/`allowThis`/`allowTransient`) is identical.
+contract ConfidentialERC20 is ZamaEthereumConfig {
     using SafeERC20 for IERC20;
 
     IERC20 public immutable underlying;
     /// @notice Trusted address permitted to finalise pending unwraps by
-    ///         submitting the decrypted plaintext. Zama's on-chain
-    ///         `FHE.decrypt` trigger was sunset on base-sepolia and the new
-    ///         `publishDecryptResult` flow requires an SDK method (client
-    ///         `decryptForTx`) that hasn't shipped to npm yet. Until that
-    ///         arrives we delegate the unseal to a permissioned operator
-    ///         who already has `FHE.allow(debit, unwrapper)` and produces
-    ///         plaintexts off-chain via `client.decryptForView`.
+    ///         submitting the decrypted plaintext. The unwrapper holds
+    ///         `FHE.allow(debit, unwrapper)` and produces plaintexts off-chain
+    ///         via the Zama relayer SDK `userDecrypt`. (An on-chain decryption
+    ///         oracle path is possible but kept off-chain to preserve the
+    ///         original architecture.)
     address public immutable unwrapper;
     string public name;
     string public symbol;
@@ -73,6 +76,7 @@ contract ConfidentialERC20 {
     function wrap(uint64 amount) external {
         underlying.safeTransferFrom(msg.sender, address(this), amount);
         euint64 delta = FHE.asEuint64(amount);
+        FHE.allowThis(delta);
         _credit(msg.sender, delta);
         emit Wrap(msg.sender, amount);
     }
@@ -81,14 +85,14 @@ contract ConfidentialERC20 {
     ///         (clamped to balance) and grants the trusted unwrapper decrypt
     ///         permission on the debit handle. The unwrapper unseals the
     ///         handle off-chain and finalises via `claimUnwrap(id, plain)`.
-    function requestUnwrap(InEuint64 calldata encAmount) external returns (uint256 unwrapId) {
-        euint64 amount = FHE.asEuint64(encAmount);
+    function requestUnwrap(externalEuint64 encAmount, bytes calldata inputProof) external returns (uint256 unwrapId) {
+        euint64 amount = FHE.fromExternal(encAmount, inputProof);
         euint64 debit = _clampToBalance(msg.sender, amount);
 
         _debit(msg.sender, debit);
 
         // ACL so the contract + recipient + unwrapper can all reference the
-        // debit handle. The unwrapper uses its ACL to call `client.decryptForView`
+        // debit handle. The unwrapper uses its ACL to call `userDecrypt`
         // and get the plaintext; nobody else can read the value.
         FHE.allowThis(debit);
         FHE.allow(debit, msg.sender);
@@ -103,11 +107,9 @@ contract ConfidentialERC20 {
 
     /// @notice Finalise an unwrap. Either the trusted `unwrapper` or the
     ///         original `recipient` may submit `plain`. Both paths are
-    ///         trusted to unseal the debit handle off-chain via `cofhe-sdk` and
-    ///         pass the honest value; the recipient has ACL via
+    ///         trusted to unseal the debit handle off-chain via the Zama
+    ///         relayer SDK and pass the honest value; the recipient has ACL via
     ///         `FHE.allow(debit, msg.sender)` set in `requestUnwrap`.
-    ///         Demo trust model until Zama's SDK `decryptForTx` ships, at
-    ///         which point this switches to `publishDecryptResult` verify.
     function claimUnwrap(uint256 unwrapId, uint64 plain) external {
         PendingUnwrap storage p = pendingUnwraps[unwrapId];
         require(p.recipient != address(0), "unknown unwrap");
@@ -122,8 +124,11 @@ contract ConfidentialERC20 {
     }
 
     /// @notice Transfer an encrypted amount. Silently clamps to sender balance.
-    function transfer(address to, InEuint64 calldata encAmount) external returns (euint64 transferred) {
-        euint64 amount = FHE.asEuint64(encAmount);
+    function transfer(address to, externalEuint64 encAmount, bytes calldata inputProof)
+        external
+        returns (euint64 transferred)
+    {
+        euint64 amount = FHE.fromExternal(encAmount, inputProof);
         transferred = _move(msg.sender, to, amount);
         // Caller wants to know the outcome.
         FHE.allow(transferred, msg.sender);
@@ -140,8 +145,8 @@ contract ConfidentialERC20 {
     }
 
     /// @notice Pull the spender's entire allowance from `from` to `to`. No fresh
-    ///         `InEuint64` is required — the allowance handle (set by `from` in
-    ///         a prior `approve` call) is consumed directly. This is the right
+    ///         encrypted input is required — the allowance handle (set by `from`
+    ///         in a prior `approve` call) is consumed directly. This is the right
     ///         primitive when an escrow contract (caller) needs to pull funds
     ///         without re-encrypting: the buyer's `approve` already binds the
     ///         amount to them, and this call leaves the allowance at zero to
@@ -163,12 +168,15 @@ contract ConfidentialERC20 {
         FHE.allow(transferred, msg.sender);
     }
 
-    /// @notice EOA-facing approve: caller signs an `InEuint64` (via `cofhe-sdk`)
-    ///         for the amount they want to authorize. `FHE.asEuint64` mints a
-    ///         fresh handle owned by the caller, so subsequent `FHE.allow*`
+    /// @notice EOA-facing approve: caller signs an encrypted input (via the Zama
+    ///         relayer SDK) for the amount they want to authorize. `FHE.fromExternal`
+    ///         mints a fresh handle owned by the caller, so subsequent `FHE.allow*`
     ///         calls succeed.
-    function approve(address spender, InEuint64 calldata encAmount) external returns (euint64) {
-        euint64 amount = FHE.asEuint64(encAmount);
+    function approve(address spender, externalEuint64 encAmount, bytes calldata inputProof)
+        external
+        returns (euint64)
+    {
+        euint64 amount = FHE.fromExternal(encAmount, inputProof);
         _approve(msg.sender, spender, amount);
         return amount;
     }
@@ -176,7 +184,7 @@ contract ConfidentialERC20 {
     /// @notice Contract-facing approve: caller passes an existing `euint64`
     ///         handle that it already has manage rights on. Useful when an
     ///         escrow contract holds its own funds and wants to authorize a
-    ///         spender without round-tripping through `cofhe-sdk`.
+    ///         spender without round-tripping through the SDK.
     function approve(address spender, euint64 amount) external returns (euint64) {
         _approve(msg.sender, spender, amount);
         return amount;
@@ -191,15 +199,15 @@ contract ConfidentialERC20 {
     }
 
     /// @notice Spender pulls from `from`. Silently clamps to min(amount, allowance, balance).
-    function transferFrom(address from, address to, InEuint64 calldata encAmount)
+    function transferFrom(address from, address to, externalEuint64 encAmount, bytes calldata inputProof)
         external
         returns (euint64 transferred)
     {
-        euint64 amount = FHE.asEuint64(encAmount);
+        euint64 amount = FHE.fromExternal(encAmount, inputProof);
         euint64 allowed = _allowances[from][msg.sender];
 
         // Clamp by allowance first.
-        ebool allowOk = FHE.gte(allowed, amount);
+        ebool allowOk = FHE.ge(allowed, amount);
         euint64 maxByAllow = FHE.select(allowOk, amount, FHE.asEuint64(0));
 
         transferred = _move(from, to, maxByAllow);
@@ -229,7 +237,7 @@ contract ConfidentialERC20 {
 
     function _clampToBalance(address owner, euint64 amount) internal returns (euint64) {
         euint64 bal = _balances[owner];
-        ebool ok = FHE.gte(bal, amount);
+        ebool ok = FHE.ge(bal, amount);
         return FHE.select(ok, amount, FHE.asEuint64(0));
     }
 

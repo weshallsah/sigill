@@ -17,7 +17,7 @@ type Commitment = {
 const commitments: Commitment[] = [
   {
     title: "Encrypted in your browser",
-    body: "The product ID and your sealed allowance are encrypted with Zama CoFHE before any transaction is signed. No server holds plaintext.",
+    body: "The product ID and your encrypted allowance are encrypted with Zama FHEVM before any transaction is signed. No server holds plaintext.",
   },
   {
     title: "Scoped decrypt permission",
@@ -28,8 +28,8 @@ const commitments: Commitment[] = [
     body: "Observers post a 0.01 ETH bond. If they miss the 10 minute deadline, you refund yourself and 50 percent of their bond is slashed.",
   },
   {
-    title: "Open source on Base Sepolia",
-    body: "Sigill, ConfidentialERC20, and the Observer contract are public on Base Sepolia. Read the source, verify the bytecode.",
+    title: "Open source on Ethereum Sepolia",
+    body: "Sigill, ConfidentialERC20, and the Observer contract are public on Ethereum Sepolia. Read the source, verify the bytecode.",
     href: GITHUB_URL,
     linkLabel: CTA_READ_GITHUB,
   },

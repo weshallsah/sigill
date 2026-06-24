@@ -14,7 +14,6 @@ import {
   sigillAbi,
   type Product,
 } from "@/lib/contracts";
-import { Encryptable, FheTypes, assertCorrectEncryptedItemInput } from "@cofhe/sdk";
 
 import { useObservers } from "@/hooks/use-observers";
 import { ensureCofheConnected } from "@/lib/cofhe";
@@ -86,29 +85,32 @@ export function BuyWizard() {
       const client = await ensureCofheConnected(publicClient as any, walletClient);
 
       // ── 1. Quote ─────────────────────────────────────────
-      //      Both productId and the gift-card amount go in as InEuint64
-      //      ciphertexts so neither value appears in calldata as plaintext.
+      //      Both productId and the gift-card amount go in as externalEuint64
+      //      ciphertexts (bytes32 handles) under a single inputProof, bound to
+      //      (sigill, buyer), so neither value appears in calldata as plaintext.
       //      The contract computes (amount + observerFee + 0.25% platformFee)
       //      entirely in the encrypted domain and emits OrderQuoted with
       //      handles for the productId + total. Catalog enforcement moves
       //      to the observer's PRODUCT_MAP — unknown products get rejected
       //      at fulfillment (escrow refunds same-tx via FHE.eq mismatch).
       toast.message("Encrypting order");
-      const [encProductId, encQuoteAmount] = await client
-        .encryptInputs([
-          Encryptable.uint64(BigInt(product.id)),
-          Encryptable.uint64(priceRaw),
-        ])
-        .execute();
-      assertCorrectEncryptedItemInput(encProductId);
-      assertCorrectEncryptedItemInput(encQuoteAmount);
+      const quoteInput = await client.encryptAmounts(addresses.sigill, [
+        BigInt(product.id),
+        priceRaw,
+      ]);
+      const [encProductId, encQuoteAmount] = quoteInput.handles;
 
       toast.message("Requesting quote");
       const quoteCall = {
         address: addresses.sigill,
         abi: sigillAbi,
         functionName: "quoteOrder" as const,
-        args: [encProductId, selectedObserver.address, encQuoteAmount] as const,
+        args: [
+          encProductId,
+          selectedObserver.address,
+          encQuoteAmount,
+          quoteInput.inputProof,
+        ] as const,
         account: walletClient.account!,
       };
       const quoteGas = await simulateAndGetGas(
@@ -148,17 +150,18 @@ export function BuyWizard() {
       // ── 2. Unseal the quoted total ───────────────────────
       //      Buyer has ACL on the handle (granted in _quoteOrder). Retry
       //      the decrypt loop because the FHE network can lag a few seconds
-      //      behind the on-chain block, especially on Base Sepolia.
+      //      behind the on-chain block, especially on Ethereum Sepolia. The
+      //      total handle was allowThis'd by Sigill, so decrypt against it.
       toast.message("Unsealing quoted total");
       let quotedTotal: bigint | null = null;
       for (let i = 0; i < 10; i++) {
         try {
-          const result = await client
-            .decryptForView(expectedTotalHandle, FheTypes.Uint64)
-            .withPermit()
-            .execute();
+          const result = await client.decryptHandle(
+            expectedTotalHandle,
+            addresses.sigill,
+          );
           if (result !== undefined && result !== null) {
-            quotedTotal = result as bigint;
+            quotedTotal = result;
             break;
           }
         } catch {
@@ -185,12 +188,12 @@ export function BuyWizard() {
         let sealedBal: bigint | null = null;
         for (let i = 0; i < 10; i++) {
           try {
-            const result = await client
-              .decryptForView(cUSDCBalanceHandle, FheTypes.Uint64)
-              .withPermit()
-              .execute();
+            const result = await client.decryptHandle(
+              cUSDCBalanceHandle,
+              addresses.cUSDC,
+            );
             if (result !== undefined && result !== null) {
-              sealedBal = result as bigint;
+              sealedBal = result;
               break;
             }
           } catch {
@@ -217,17 +220,17 @@ export function BuyWizard() {
       //      silent refund (the order escrow becomes 0 and the observer
       //      rejects). So we must approve the exact unsealed amount.
       toast.message("Encrypting allowance");
-      const [encApprove] = await client
-        .encryptInputs([Encryptable.uint64(quotedTotal)])
-        .execute();
-      assertCorrectEncryptedItemInput(encApprove);
+      const approveInput = await client.encryptAmounts(addresses.cUSDC, [
+        quotedTotal,
+      ]);
+      const [encApprove] = approveInput.handles;
 
       toast.message("Approving sealed cUSDC");
       const approveCall = {
         address: addresses.cUSDC,
         abi: cUSDCAbi,
         functionName: "approve" as const,
-        args: [addresses.sigill, encApprove] as const,
+        args: [addresses.sigill, encApprove, approveInput.inputProof] as const,
         account: walletClient.account!,
       };
       const approveGas = await simulateAndGetGas(

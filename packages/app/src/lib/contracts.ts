@@ -4,24 +4,19 @@
  * so wagmi can type inline without loading the full artifact JSON.
  */
 
-const getEnvAddress = (key: string): `0x${string}` => {
-  const v = process.env[key];
-  if (!v) throw new Error(`${key} env var required`);
-  return v as `0x${string}`;
-};
-
+// Deployed on Ethereum Sepolia (wired in code — no .env required; env still overrides if set).
 export const addresses = {
-  sigill: (process.env.NEXT_PUBLIC_SIGILL_ADDRESS ?? "") as `0x${string}`,
-  cUSDC: (process.env.NEXT_PUBLIC_CUSDC_ADDRESS ?? "") as `0x${string}`,
-  USDC: (process.env.NEXT_PUBLIC_USDC_ADDRESS ?? "") as `0x${string}`,
-  observer: (process.env.NEXT_PUBLIC_OBSERVER_ADDRESS ?? "") as `0x${string}`,
+  sigill: (process.env.NEXT_PUBLIC_SIGILL_ADDRESS ?? "0x8e7CB4BadbA96E8c0e9C41bff9F1005cfC8017AC") as `0x${string}`,
+  cUSDC: (process.env.NEXT_PUBLIC_CUSDC_ADDRESS ?? "0xbAce63bAF8ca78EF3D42E19E460883a149c6816B") as `0x${string}`,
+  USDC: (process.env.NEXT_PUBLIC_USDC_ADDRESS ?? "0x3684c17404CEb39d6de77de6fa1F6Fd345C7D304") as `0x${string}`,
+  observer: (process.env.NEXT_PUBLIC_OBSERVER_ADDRESS ?? "0xeaAA339c87807f4cF62b76652753E66EB9fB2c29") as `0x${string}`,
 };
 
 export const assertAddresses = () => {
-  getEnvAddress("NEXT_PUBLIC_SIGILL_ADDRESS");
-  getEnvAddress("NEXT_PUBLIC_CUSDC_ADDRESS");
-  getEnvAddress("NEXT_PUBLIC_USDC_ADDRESS");
-  getEnvAddress("NEXT_PUBLIC_OBSERVER_ADDRESS");
+  const ok = (a: string) => /^0x[0-9a-fA-F]{40}$/.test(a);
+  for (const [k, v] of Object.entries(addresses)) {
+    if (!ok(v)) throw new Error(`address for ${k} is not set`);
+  }
 };
 
 // Zama FHEVM encrypted inputs are passed as an `externalEuintXX` handle

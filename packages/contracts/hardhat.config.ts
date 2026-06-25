@@ -45,9 +45,8 @@ const config: HardhatUserConfig = {
     },
   },
   etherscan: {
-    apiKey: {
-      sepolia: process.env.ETHERSCAN_API_KEY || "",
-    },
+    // Single string => Etherscan V2 multichain endpoint (the per-network object form is V1, now deprecated).
+    apiKey: process.env.ETHERSCAN_API_KEY || "",
   },
 };
 

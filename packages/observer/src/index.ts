@@ -51,7 +51,11 @@ async function main() {
   // Start at the current head — only new orders placed after boot are picked
   // up. Orders placed during downtime stay Pending until their deadline and
   // the buyer can `refund()`.
-  let fromBlock = BigInt(await provider.getBlockNumber());
+  // FROM_BLOCK lets you backfill orders placed while the daemon was down
+  // (e.g. fulfilment failed before creds were set). Defaults to chain head.
+  let fromBlock = process.env.FROM_BLOCK
+    ? BigInt(process.env.FROM_BLOCK)
+    : BigInt(await provider.getBlockNumber());
 
   console.log(`[observer] watching from block ${fromBlock}, polling every ${config.pollIntervalMs}ms\n`);
 

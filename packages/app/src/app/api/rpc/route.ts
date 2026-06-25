@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
 const UPSTREAM =
-  process.env.BASE_SEPOLIA_RPC_URL ?? "https://sepolia.base.org";
+  process.env.SEPOLIA_RPC_URL ?? "https://ethereum-sepolia-rpc.publicnode.com";
 
 // Allow only the JSON-RPC verbs an app actually uses. Everything else 400s.
 // `eth_sendRawTransaction` is included — the wallet signs in the browser and

@@ -4,7 +4,7 @@ import { useReadContract, useReadContracts } from "wagmi";
 
 import {
   addresses,
-  boonAbi,
+  sigillAbi,
   toObserverEntry,
   type ObserverEntry,
 } from "@/lib/contracts";
@@ -18,7 +18,7 @@ type RawObserver = {
 };
 
 /**
- * Live observer roster from Boon's `getObserverDetail()` view, augmented
+ * Live observer roster from Sigill's `getObserverDetail()` view, augmented
  * with each observer's `getOrderCompleted` count. We bypass the contract's
  * `sucessRate` field because its arithmetic is broken (see contracts.ts).
  *
@@ -37,11 +37,11 @@ export function useObservers(): {
     error: rosterError,
     refetch: refetchRoster,
   } = useReadContract({
-    address: addresses.boon,
-    abi: boonAbi,
+    address: addresses.sigill,
+    abi: sigillAbi,
     functionName: "getObserverDetail",
     query: {
-      enabled: !!addresses.boon,
+      enabled: !!addresses.sigill,
       refetchInterval: 15_000,
       staleTime: 5_000,
     },
@@ -56,13 +56,13 @@ export function useObservers(): {
     refetch: refetchCounts,
   } = useReadContracts({
     contracts: list.map((r) => ({
-      address: addresses.boon,
-      abi: boonAbi,
+      address: addresses.sigill,
+      abi: sigillAbi,
       functionName: "getOrderCompleted",
       args: [r.observerAddress],
     })),
     query: {
-      enabled: list.length > 0 && !!addresses.boon,
+      enabled: list.length > 0 && !!addresses.sigill,
       refetchInterval: 15_000,
       staleTime: 5_000,
     },

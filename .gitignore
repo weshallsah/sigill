@@ -1,24 +1,29 @@
-# Dependencies
-node_modules/
+# deps
+node_modules
+.pnpm-store
 
-# Hardhat build artifacts
-packages/contracts/artifacts/
-packages/contracts/cache/
-packages/contracts/typechain-types/
-
-# Environment variables
+# env
 .env
 .env.local
-.env.*.local
+.env*.local
 
-# Logs
-*.log
-npm-debug.log*
+# hardhat
+packages/contracts/artifacts
+packages/contracts/cache
+packages/contracts/coverage
+packages/contracts/coverage.json
+packages/contracts/types
+packages/contracts/typechain-types
+packages/contracts/deployments/localcofhe
 
-# OS
+# next
+packages/*/.next
+packages/*/out
+packages/*/next-env.d.ts
+packages/*/.turbo
+
+# misc
 .DS_Store
-Thumbs.db
+*.log
 
-# Editor
-.vscode/
-.idea/
+docs/

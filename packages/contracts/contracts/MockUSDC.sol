@@ -4,7 +4,7 @@ pragma solidity ^0.8.25;
 import "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 
 /// @notice Test-only USDC stand-in. 6 decimals, open `mint` so anyone on
-///         Base Sepolia can self-faucet. On the frontend this is displayed
+///         Ethereum Sepolia can self-faucet. On the frontend this is displayed
 ///         as "USDC" to keep the UX clean.
 contract MockUSDC is ERC20 {
     constructor() ERC20("Mock USD Coin", "USDC") {

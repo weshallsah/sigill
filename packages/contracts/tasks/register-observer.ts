@@ -2,13 +2,13 @@ import { task } from 'hardhat/config'
 import { HardhatRuntimeEnvironment } from 'hardhat/types'
 import { getDeployment } from './utils'
 
-task('register-observer', 'Register observer with bond on Boon').setAction(
+task('register-observer', 'Register observer with bond on Sigill').setAction(
 	async (_, hre: HardhatRuntimeEnvironment) => {
 		const { ethers, network } = hre
-		const contractAddress = getDeployment(network.name, 'Boon')
+		const contractAddress = getDeployment(network.name, 'Sigill')
 
 		if (!contractAddress) {
-			console.error(`No Boon deployment found for ${network.name}`)
+			console.error(`No Sigill deployment found for ${network.name}`)
 			return
 		}
 
@@ -22,8 +22,8 @@ task('register-observer', 'Register observer with bond on Boon').setAction(
 		console.log(`Contract             : ${contractAddress}`)
 		console.log(`Observer fee         : ${Number(observerFees) / 1e6} USDC per order`)
 
-		const boon = await ethers.getContractAt('Boon', contractAddress, signer)
-		const tx = await (boon as any).registerObserver(observerFees, { value: ethers.parseEther('0.01') })
+		const sigill = await ethers.getContractAt('Sigill', contractAddress, signer)
+		const tx = await (sigill as any).registerObserver(observerFees, { value: ethers.parseEther('0.01') })
 		const receipt = await tx.wait()
 
 		console.log(`Observer registered! Bond: 0.01 ETH`)

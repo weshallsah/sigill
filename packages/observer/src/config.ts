@@ -1,12 +1,26 @@
-const required = (key: string): string => {
-	const value = process.env[key]
-	if (!value) throw new Error(`${key} env var is required`)
-	return value
+import dotenv from "dotenv";
+
+// Next.js-style: .env.local (gitignored, real values) takes precedence over .env.
+dotenv.config({ path: ".env.local" });
+dotenv.config();
+
+function req(key: string): string {
+  const v = process.env[key];
+  if (!v) throw new Error(`${key} env var required — copy .env.example to .env and fill it in`);
+  return v;
+}
+
+function opt(key: string, fallback: string): string {
+  return process.env[key] ?? fallback;
 }
 
 export const config = {
-	boonAddress: required('BOON_ADDRESS'),
-	rpcUrl: process.env.RPC_URL ?? process.env.ZAMA_RPC_URL ?? 'https://devnet.zama.ai',
-	privateKey: process.env.PRIVATE_KEY,
-	observerPrivateKey: process.env.OBSERVER_PRIVATE_KEY,
-} as const
+  privateKey: req("OBSERVER_PRIVATE_KEY"),
+  // Ethereum Sepolia (chainId 11155111) — Zama FHEVM relayer is deployed here.
+  rpcUrl: req("SEPOLIA_RPC_URL"),
+  chainId: 11155111,
+  sigillAddress: req("SIGILL_ADDRESS") as `0x${string}`,
+  cUSDCAddress: req("CUSDC_ADDRESS") as `0x${string}`,
+  pollIntervalMs: Number(opt("POLL_INTERVAL_MS", "10000")),
+  explorer: "https://sepolia.etherscan.io",
+} as const;

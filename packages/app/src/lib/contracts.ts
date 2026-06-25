@@ -1,36 +1,30 @@
 /**
- * Addresses + minimal ABIs for Boon, the confidential USDC wrapper,
+ * Addresses + minimal ABIs for Sigill, the confidential USDC wrapper,
  * and the test USDC token. Addresses come from env; ABIs are hand-written
  * so wagmi can type inline without loading the full artifact JSON.
  */
 
-const getEnvAddress = (key: string): `0x${string}` => {
-  const v = process.env[key];
-  if (!v) throw new Error(`${key} env var required`);
-  return v as `0x${string}`;
-};
-
+// Deployed on Ethereum Sepolia (wired in code — no .env required; env still overrides if set).
 export const addresses = {
-  boon: (process.env.NEXT_PUBLIC_BOON_ADDRESS ?? "") as `0x${string}`,
-  cUSDC: (process.env.NEXT_PUBLIC_CUSDC_ADDRESS ?? "") as `0x${string}`,
-  USDC: (process.env.NEXT_PUBLIC_USDC_ADDRESS ?? "") as `0x${string}`,
-  observer: (process.env.NEXT_PUBLIC_OBSERVER_ADDRESS ?? "") as `0x${string}`,
+  sigill: (process.env.NEXT_PUBLIC_SIGILL_ADDRESS ?? "0x8e7CB4BadbA96E8c0e9C41bff9F1005cfC8017AC") as `0x${string}`,
+  cUSDC: (process.env.NEXT_PUBLIC_CUSDC_ADDRESS ?? "0xbAce63bAF8ca78EF3D42E19E460883a149c6816B") as `0x${string}`,
+  USDC: (process.env.NEXT_PUBLIC_USDC_ADDRESS ?? "0x3684c17404CEb39d6de77de6fa1F6Fd345C7D304") as `0x${string}`,
+  observer: (process.env.NEXT_PUBLIC_OBSERVER_ADDRESS ?? "0xeaAA339c87807f4cF62b76652753E66EB9fB2c29") as `0x${string}`,
 };
 
 export const assertAddresses = () => {
-  getEnvAddress("NEXT_PUBLIC_BOON_ADDRESS");
-  getEnvAddress("NEXT_PUBLIC_CUSDC_ADDRESS");
-  getEnvAddress("NEXT_PUBLIC_USDC_ADDRESS");
-  getEnvAddress("NEXT_PUBLIC_OBSERVER_ADDRESS");
+  const ok = (a: string) => /^0x[0-9a-fA-F]{40}$/.test(a);
+  for (const [k, v] of Object.entries(addresses)) {
+    if (!ok(v)) throw new Error(`address for ${k} is not set`);
+  }
 };
 
-// Shared InEuintXX tuple shape used by @cofhe/sdk encrypted inputs.
-const InEncStruct = [
-  { name: "ctHash", type: "uint256" },
-  { name: "securityZone", type: "uint8" },
-  { name: "utype", type: "uint8" },
-  { name: "signature", type: "bytes" },
-] as const;
+// Zama FHEVM encrypted inputs are passed as an `externalEuintXX` handle
+// (ABI-encoded as `bytes32`) plus a single `bytes inputProof` covering all
+// handles in the same `createEncryptedInput(...).encrypt()` batch. The handle
+// type alias below documents intent; the proof is a plain `bytes` arg.
+//   externalEuint64  → bytes32
+//   externalEuint128 → bytes32
 
 // ─── USDC / MockUSDC ─────────────────────────────────────
 export const usdcAbi = [
@@ -107,30 +101,48 @@ export const cUSDCAbi = [
     inputs: [{ name: "amount", type: "uint64" }],
     outputs: [],
   },
+  // EOA-facing approve: encrypted amount (externalEuint64 = bytes32) + proof.
   {
     name: "approve",
     type: "function",
     stateMutability: "nonpayable",
     inputs: [
       { name: "spender", type: "address" },
-      {
-        name: "encAmount",
-        type: "tuple",
-        components: InEncStruct,
-      },
+      { name: "encAmount", type: "bytes32" },
+      { name: "inputProof", type: "bytes" },
     ],
-    outputs: [{ type: "uint256" }],
+    outputs: [{ type: "uint256" }], // euint64 handle
+  },
+  {
+    name: "transfer",
+    type: "function",
+    stateMutability: "nonpayable",
+    inputs: [
+      { name: "to", type: "address" },
+      { name: "encAmount", type: "bytes32" },
+      { name: "inputProof", type: "bytes" },
+    ],
+    outputs: [{ name: "transferred", type: "uint256" }],
+  },
+  {
+    name: "transferFrom",
+    type: "function",
+    stateMutability: "nonpayable",
+    inputs: [
+      { name: "from", type: "address" },
+      { name: "to", type: "address" },
+      { name: "encAmount", type: "bytes32" },
+      { name: "inputProof", type: "bytes" },
+    ],
+    outputs: [{ name: "transferred", type: "uint256" }],
   },
   {
     name: "requestUnwrap",
     type: "function",
     stateMutability: "nonpayable",
     inputs: [
-      {
-        name: "encAmount",
-        type: "tuple",
-        components: InEncStruct,
-      },
+      { name: "encAmount", type: "bytes32" },
+      { name: "inputProof", type: "bytes" },
     ],
     outputs: [{ name: "unwrapId", type: "uint256" }],
   },
@@ -164,21 +176,23 @@ export const cUSDCAbi = [
   },
 ] as const;
 
-// ─── Boon ──────────────────────────────────────────────
-export const boonAbi = [
-  // Step 1 of the new two-step checkout. Returns `pendingId` and emits
-  // OrderQuoted carrying the encrypted total handle the buyer must approve
-  // before calling confirmOrder. `amountUsdc` is the gift-card price in
-  // cUSDC base units (6 decimals); the contract adds observerFee + 0.25%
-  // platformFee inside the encrypted domain.
+// ─── Sigill ──────────────────────────────────────────────
+export const sigillAbi = [
+  // Step 1 of the two-step checkout. Both productId and amount come in as
+  // externalEuint64 ciphertexts (bytes32 handles) under a single inputProof,
+  // so neither appears in calldata as plaintext — mempool watchers + archive
+  // nodes can't tell what was bought or how much. Returns `pendingId`, emits
+  // OrderQuoted with the encrypted total handle the buyer must decrypt
+  // (userDecrypt) and re-encrypt for the cUSDC approve.
   {
     name: "quoteOrder",
     type: "function",
     stateMutability: "nonpayable",
     inputs: [
-      { name: "productId", type: "uint256" },
+      { name: "encProductId", type: "bytes32" },
       { name: "observerAddress", type: "address" },
-      { name: "amountUsdc", type: "uint64" },
+      { name: "encAmount", type: "bytes32" },
+      { name: "inputProof", type: "bytes" },
     ],
     outputs: [{ name: "pendingId", type: "uint256" }],
   },
@@ -219,7 +233,7 @@ export const boonAbi = [
     outputs: [
       { name: "buyer", type: "address" },
       { name: "observer", type: "address" },
-      { name: "productId", type: "uint256" },
+      { name: "encProductId", type: "uint256" },
       { name: "expectedTotal", type: "uint256" },
       { name: "platformFee", type: "uint256" },
       { name: "expiresAt", type: "uint256" },
@@ -345,7 +359,7 @@ export const boonAbi = [
   },
   // Emitted by quoteOrder (step 1). `expectedTotalHandle` is the euint64
   // handle for (amount + observerFee + platformFee) that the buyer must
-  // unseal, then re-encrypt + approve before calling confirmOrder.
+  // decrypt (userDecrypt), then re-encrypt + approve before calling confirmOrder.
   {
     type: "event",
     name: "OrderQuoted",
@@ -353,7 +367,7 @@ export const boonAbi = [
       { name: "pendingId", type: "uint256", indexed: true },
       { name: "buyer", type: "address", indexed: true },
       { name: "observer", type: "address", indexed: true },
-      { name: "productId", type: "uint256" },
+      { name: "productIdHandle", type: "uint256" },
       { name: "expectedTotalHandle", type: "uint256" },
       { name: "expiresAt", type: "uint256" },
     ],
@@ -417,11 +431,80 @@ export const ORDER_STATUS = [
 ] as const;
 export type OrderStatus = (typeof ORDER_STATUS)[number];
 
-// Product catalogue mirrors packages/contracts/scripts/giftcard.ts
+// Product catalogue. Only id=1 is wired on-chain right now (productActive[1]
+// is set, observer's PRODUCT_MAP routes 1 → Reloadly App Store & iTUNES US).
+// Coming-soon entries are display-only: their `id` does not correspond to an
+// active on-chain product, picking them is blocked client-side, and they're
+// rendered greyed out in the picker.
+//
+// Icons: simpleicons.org CDN SVGs. White variant works against the dark
+// editorial palette; brand-coloured variants used where they read cleaner.
 export const PRODUCTS = [
-  { id: 1, label: "Amazon US", face: 5, priceUsdc: 10 },
-  { id: 2, label: "Amazon US", face: 10, priceUsdc: 15 },
-  { id: 3, label: "Amazon US", face: 25, priceUsdc: 30 },
+  {
+    id: 1,
+    label: "App Store & iTunes",
+    face: 2,
+    priceUsdc: 2,
+    icon: "https://cdn.simpleicons.org/apple/white",
+    comingSoon: false,
+  },
+  {
+    id: 2,
+    label: "Netflix",
+    face: 20,
+    priceUsdc: 20,
+    icon: "https://cdn.simpleicons.org/netflix/E50914",
+    comingSoon: true,
+  },
+  {
+    id: 3,
+    label: "Spotify",
+    face: 10,
+    priceUsdc: 10,
+    icon: "https://cdn.simpleicons.org/spotify/1DB954",
+    comingSoon: true,
+  },
+  {
+    id: 4,
+    label: "Google Play",
+    face: 5,
+    priceUsdc: 5,
+    icon: "https://cdn.simpleicons.org/googleplay/white",
+    comingSoon: true,
+  },
+  {
+    id: 5,
+    label: "Xbox Live",
+    face: 5,
+    priceUsdc: 5,
+    // Locally hosted PNG (simpleicons' xbox glyph reads poorly against the dark theme).
+    icon: "/xbox.png",
+    comingSoon: true,
+  },
+  {
+    id: 6,
+    label: "PlayStation",
+    face: 25,
+    priceUsdc: 25,
+    icon: "https://cdn.simpleicons.org/playstation/0070D1",
+    comingSoon: true,
+  },
+  {
+    id: 7,
+    label: "Steam",
+    face: 20,
+    priceUsdc: 20,
+    icon: "https://cdn.simpleicons.org/steam/white",
+    comingSoon: true,
+  },
+  {
+    id: 8,
+    label: "Roblox",
+    face: 10,
+    priceUsdc: 10,
+    icon: "https://cdn.simpleicons.org/roblox/white",
+    comingSoon: true,
+  },
 ] as const;
 
 export type Product = (typeof PRODUCTS)[number];

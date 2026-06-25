@@ -1,19 +1,28 @@
 {
-  "name": "boon",
-  "version": "1.0.0",
-  "description": "a gift or benefit, short and punchy",
-  "main": "index.js",
+  "name": "sigill",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Sigill — private FHE-backed checkout on Base Sepolia",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "app:dev": "pnpm --filter @sigill/app dev",
+    "app:build": "pnpm --filter @sigill/app build",
+    "app:start": "pnpm --filter @sigill/app start",
+    "landing:dev": "pnpm --filter @sigill/landing dev",
+    "landing:build": "pnpm --filter @sigill/landing build",
+    "landing:start": "pnpm --filter @sigill/landing start",
+    "contracts:compile": "pnpm --filter @sigill/contracts compile",
+    "contracts:deploy": "pnpm --filter @sigill/contracts deploy",
+    "contracts:register": "pnpm --filter @sigill/contracts register",
+    "contracts:e2e": "pnpm --filter @sigill/contracts e2e"
   },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/weshallsah/Boon.git"
+  "engines": {
+    "node": ">=20",
+    "pnpm": ">=9"
   },
-  "author": "",
-  "license": "ISC",
-  "bugs": {
-    "url": "https://github.com/weshallsah/Boon/issues"
-  },
-  "homepage": "https://github.com/weshallsah/Boon#readme"
+  "packageManager": "pnpm@9.12.3",
+  "pnpm": {
+    "overrides": {
+      "@zama-fhe/relayer-sdk": "0.4.1"
+    }
+  }
 }

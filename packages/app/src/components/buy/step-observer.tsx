@@ -45,7 +45,7 @@ export function ObserverStep({
         <Inbox className="size-5 text-muted-foreground/35" />
         <p className="text-[14px] font-medium">No relays registered yet</p>
         <p className="text-[13px] text-muted-foreground/55 max-w-sm leading-relaxed">
-          Once an operator bonds 0.01 ETH on Boon they show up here.
+          Once an operator bonds 0.01 ETH on Sigill they show up here.
         </p>
       </div>
     );

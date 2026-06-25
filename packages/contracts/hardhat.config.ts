@@ -1,7 +1,7 @@
 import { HardhatUserConfig } from "hardhat/config";
 import "@nomicfoundation/hardhat-toolbox";
 import "@nomicfoundation/hardhat-ethers";
-import "cofhe-hardhat-plugin";
+import "@fhevm/hardhat-plugin";
 import * as dotenv from "dotenv";
 import "./tasks";
 
@@ -14,22 +14,23 @@ const accounts = [
 
 const config: HardhatUserConfig = {
   solidity: {
-    version: "0.8.25",
+    version: "0.8.27",
     settings: {
       evmVersion: "cancun",
       viaIR: true,
       optimizer: { enabled: true, runs: 200 },
+      // Exclude the metadata hash so Etherscan verification reproduces bytecode.
+      metadata: { bytecodeHash: "none" },
     },
   },
-  defaultNetwork: "zama-devnet",
+  defaultNetwork: "eth-sepolia",
   networks: {
-    hardhat: {
-      hardfork: "cancun",
-    },
-    "zama-devnet": {
-      url: process.env.ZAMA_RPC_URL ?? "https://devnet.zama.ai",
+    "arb-sepolia": {
+      url:
+        process.env.ARB_SEPOLIA_RPC_URL ??
+        "https://sepolia-rollup.arbitrum.io/rpc",
       accounts,
-      chainId: 8009,
+      chainId: 421614,
       gasMultiplier: 1.2,
       timeout: 60000,
     },
@@ -44,6 +45,7 @@ const config: HardhatUserConfig = {
     },
   },
   etherscan: {
+    // Single string => Etherscan V2 multichain endpoint (the per-network object form is V1, now deprecated).
     apiKey: process.env.ETHERSCAN_API_KEY || "",
   },
 };

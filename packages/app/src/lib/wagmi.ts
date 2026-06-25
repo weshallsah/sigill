@@ -6,14 +6,14 @@ import {
   coinbaseWallet,
 } from "@rainbow-me/rainbowkit/wallets";
 import { createConfig, http } from "wagmi";
-import { baseSepolia } from "wagmi/chains";
+import { sepolia } from "wagmi/chains";
 
 // In the browser we go through our own /api/rpc proxy — the real
 // provider URL is a server-only secret. On the server (SSR) we call
 // upstream directly since there's no relative URL to speak of.
 const rpcUrl =
   typeof window === "undefined"
-    ? process.env.BASE_SEPOLIA_RPC_URL ?? "https://sepolia.base.org"
+    ? process.env.SEPOLIA_RPC_URL ?? "https://ethereum-sepolia-rpc.publicnode.com"
     : "/api/rpc";
 
 const connectors = connectorsForWallets(
@@ -24,16 +24,16 @@ const connectors = connectorsForWallets(
     },
   ],
   {
-    appName: "Boon",
-    projectId: process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID ?? "boon-dev",
+    appName: "Sigill",
+    projectId: process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID ?? "sigill-dev",
   },
 );
 
 export const wagmiConfig = createConfig({
   connectors,
-  chains: [baseSepolia],
+  chains: [sepolia],
   transports: {
-    [baseSepolia.id]: http(rpcUrl, { batch: true }),
+    [sepolia.id]: http(rpcUrl, { batch: true }),
   },
   ssr: true,
 });

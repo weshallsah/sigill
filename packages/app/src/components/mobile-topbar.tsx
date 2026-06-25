@@ -20,10 +20,10 @@ export function MobileTopbar() {
         <Link
           href="/"
           className="inline-flex items-baseline"
-          aria-label="Boon"
+          aria-label="Sigill"
         >
           <span className="font-serif text-[22px] leading-none italic tracking-tight text-foreground">
-            boon
+            sigill
           </span>
         </Link>
 

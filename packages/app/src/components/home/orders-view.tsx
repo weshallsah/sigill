@@ -6,7 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { motion, AnimatePresence } from "motion/react";
 import { ArrowRight, Lock, Inbox, TriangleAlert } from "lucide-react";
 
-import { addresses, boonAbi, ORDER_STATUS } from "@/lib/contracts";
+import { addresses, sigillAbi, ORDER_STATUS } from "@/lib/contracts";
 import { shortAddr, shortHandle } from "@/lib/format";
 import { EASE_OUT } from "@/lib/motion";
 import { Spinner } from "@/components/spinner";
@@ -26,26 +26,26 @@ export function OrdersView() {
   const publicClient = usePublicClient();
 
   const { data: orders = [], isLoading, error, refetch } = useQuery({
-    enabled: !!publicClient && !!address && !!addresses.boon,
-    queryKey: ["orders", address, addresses.boon],
+    enabled: !!publicClient && !!address && !!addresses.sigill,
+    queryKey: ["orders", address, addresses.sigill],
     queryFn: async (): Promise<OrderRow[]> => {
       if (!publicClient || !address) return [];
       const latest = await publicClient.getBlockNumber();
       const from = latest > 10_000n ? latest - 10_000n : 0n;
-      // Boon emits OrderInProccessed (sic) for slotted-active orders and
+      // Sigill emits OrderInProccessed (sic) for slotted-active orders and
       // OrderInQueued for waitlisted ones. Buyer wants to see both lists.
       const [activeLogs, queuedLogs] = await Promise.all([
         publicClient.getContractEvents({
-          address: addresses.boon,
-          abi: boonAbi,
+          address: addresses.sigill,
+          abi: sigillAbi,
           eventName: "OrderInProccessed",
           args: { buyer: address },
           fromBlock: from,
           toBlock: latest,
         }),
         publicClient.getContractEvents({
-          address: addresses.boon,
-          abi: boonAbi,
+          address: addresses.sigill,
+          abi: sigillAbi,
           eventName: "OrderInQueued",
           args: { buyer: address },
           fromBlock: from,
@@ -56,8 +56,8 @@ export function OrdersView() {
       const rows = await Promise.all(
         logs.map(async (log) => {
           const order = await publicClient.readContract({
-            address: addresses.boon,
-            abi: boonAbi,
+            address: addresses.sigill,
+            abi: sigillAbi,
             functionName: "getOrder",
             args: [log.args.orderId!],
           });

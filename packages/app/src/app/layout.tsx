@@ -19,8 +19,8 @@ const serif = Instrument_Serif({
 });
 
 export const metadata: Metadata = {
-  title: "Boon | Private checkout sealed by FHE",
-  description: "Buy a gift card with a sealed envelope. Amounts encrypted end-to-end, on Base Sepolia.",
+  title: "Sigill | Private checkout sealed by FHE",
+  description: "Buy a gift card with a sealed envelope. Amounts encrypted end-to-end, on Ethereum Sepolia.",
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

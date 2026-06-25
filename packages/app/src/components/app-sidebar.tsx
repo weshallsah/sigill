@@ -7,7 +7,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { Inbox, ShoppingBag, Wallet, LogOut } from "lucide-react";
 
 import { Identicon } from "@/components/identicon";
-import { BaseSepoliaIcon } from "@/components/icons";
+import { SepoliaIcon } from "@/components/icons";
 import { EASE_OUT } from "@/lib/motion";
 import { shortAddr } from "@/lib/format";
 
@@ -26,7 +26,7 @@ export function AppSidebar() {
       <div className="h-14 flex items-center px-5 border-b border-white/6">
         <Link href="/" className="inline-flex items-baseline gap-2">
           <span className="font-serif text-[20px] leading-none italic tracking-tight text-foreground">
-            boon
+            sigill
           </span>
           <span className="font-mono text-[10px] uppercase tracking-[0.15em] text-muted-foreground/40">
             beta
@@ -76,8 +76,8 @@ export function AppSidebar() {
 
       {/* Chain tag */}
       <div className="px-5 py-3 text-[11.5px] text-muted-foreground/45 border-t border-white/6 flex items-center gap-2">
-        <BaseSepoliaIcon size={12} className="rounded-[3px]" />
-        <span>Base Sepolia · testnet</span>
+        <SepoliaIcon size={12} className="rounded-[3px]" />
+        <span>Ethereum Sepolia · testnet</span>
       </div>
 
       {/* Wallet */}

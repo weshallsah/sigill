@@ -11,10 +11,9 @@ import { ArrowLeft, ArrowRight } from "lucide-react";
 import {
   addresses,
   cUSDCAbi,
-  boonAbi,
+  sigillAbi,
   type Product,
 } from "@/lib/contracts";
-import { Encryptable, FheTypes, assertCorrectEncryptedItemInput } from "@cofhe/sdk";
 
 import { useObservers } from "@/hooks/use-observers";
 import { ensureCofheConnected } from "@/lib/cofhe";
@@ -68,6 +67,14 @@ export function BuyWizard() {
 
   async function handlePlace() {
     if (!product || !selectedObserver || !publicClient || !walletClient) return;
+    if (product.comingSoon) {
+      // Defensive: the picker disables coming-soon rows so this can't trigger
+      // through the UI, but reject anyway in case state was poked externally.
+      // The on-chain product isn't activated either, so quoteOrder would
+      // revert "unknown product" — we just want a cleaner error than that.
+      toast.error(`${product.label} is coming soon — not orderable yet`);
+      return;
+    }
     if (selectedObserver.status !== "online") {
       toast.error("Relay queue just filled up — pick another");
       return;
@@ -78,21 +85,38 @@ export function BuyWizard() {
       const client = await ensureCofheConnected(publicClient as any, walletClient);
 
       // ── 1. Quote ─────────────────────────────────────────
-      //      Contract computes (amount + observerFee + 0.25% platformFee)
-      //      inside the encrypted domain and emits OrderQuoted with the
-      //      handle. amountUsdc is the gift-card price in cUSDC base units.
+      //      Both productId and the gift-card amount go in as externalEuint64
+      //      ciphertexts (bytes32 handles) under a single inputProof, bound to
+      //      (sigill, buyer), so neither value appears in calldata as plaintext.
+      //      The contract computes (amount + observerFee + 0.25% platformFee)
+      //      entirely in the encrypted domain and emits OrderQuoted with
+      //      handles for the productId + total. Catalog enforcement moves
+      //      to the observer's PRODUCT_MAP — unknown products get rejected
+      //      at fulfillment (escrow refunds same-tx via FHE.eq mismatch).
+      toast.message("Encrypting order");
+      const quoteInput = await client.encryptAmounts(addresses.sigill, [
+        BigInt(product.id),
+        priceRaw,
+      ]);
+      const [encProductId, encQuoteAmount] = quoteInput.handles;
+
       toast.message("Requesting quote");
       const quoteCall = {
-        address: addresses.boon,
-        abi: boonAbi,
+        address: addresses.sigill,
+        abi: sigillAbi,
         functionName: "quoteOrder" as const,
-        args: [BigInt(product.id), selectedObserver.address, priceRaw] as const,
+        args: [
+          encProductId,
+          selectedObserver.address,
+          encQuoteAmount,
+          quoteInput.inputProof,
+        ] as const,
         account: walletClient.account!,
       };
       const quoteGas = await simulateAndGetGas(
         publicClient,
         quoteCall,
-        GAS_CEILING.boonQuoteOrder,
+        GAS_CEILING.sigillQuoteOrder,
       );
       const quoteHash = await walletClient.writeContract({
         ...quoteCall,
@@ -103,13 +127,13 @@ export function BuyWizard() {
         hash: quoteHash,
       });
       if (quoteReceipt.status !== "success") {
-        throw new Error("quoteOrder reverted — product may not be active");
+        throw new Error("quoteOrder reverted — relay may be at capacity or unbonded");
       }
 
       const quotedLog = quoteReceipt.logs
         .map((l: (typeof quoteReceipt.logs)[number]) => {
           try {
-            const decoded = decodeEventLog({ abi: boonAbi, data: l.data, topics: l.topics });
+            const decoded = decodeEventLog({ abi: sigillAbi, data: l.data, topics: l.topics });
             return decoded.eventName === "OrderQuoted" ? decoded : null;
           } catch {
             return null;
@@ -126,17 +150,18 @@ export function BuyWizard() {
       // ── 2. Unseal the quoted total ───────────────────────
       //      Buyer has ACL on the handle (granted in _quoteOrder). Retry
       //      the decrypt loop because the FHE network can lag a few seconds
-      //      behind the on-chain block, especially on Base Sepolia.
+      //      behind the on-chain block, especially on Ethereum Sepolia. The
+      //      total handle was allowThis'd by Sigill, so decrypt against it.
       toast.message("Unsealing quoted total");
       let quotedTotal: bigint | null = null;
       for (let i = 0; i < 10; i++) {
         try {
-          const result = await client
-            .decryptForView(expectedTotalHandle, FheTypes.Uint64)
-            .withPermit()
-            .execute();
+          const result = await client.decryptHandle(
+            expectedTotalHandle,
+            addresses.sigill,
+          );
           if (result !== undefined && result !== null) {
-            quotedTotal = result as bigint;
+            quotedTotal = result;
             break;
           }
         } catch {
@@ -163,12 +188,12 @@ export function BuyWizard() {
         let sealedBal: bigint | null = null;
         for (let i = 0; i < 10; i++) {
           try {
-            const result = await client
-              .decryptForView(cUSDCBalanceHandle, FheTypes.Uint64)
-              .withPermit()
-              .execute();
+            const result = await client.decryptHandle(
+              cUSDCBalanceHandle,
+              addresses.cUSDC,
+            );
             if (result !== undefined && result !== null) {
-              sealedBal = result as bigint;
+              sealedBal = result;
               break;
             }
           } catch {
@@ -195,17 +220,17 @@ export function BuyWizard() {
       //      silent refund (the order escrow becomes 0 and the observer
       //      rejects). So we must approve the exact unsealed amount.
       toast.message("Encrypting allowance");
-      const [encApprove] = await client
-        .encryptInputs([Encryptable.uint64(quotedTotal)])
-        .execute();
-      assertCorrectEncryptedItemInput(encApprove);
+      const approveInput = await client.encryptAmounts(addresses.cUSDC, [
+        quotedTotal,
+      ]);
+      const [encApprove] = approveInput.handles;
 
       toast.message("Approving sealed cUSDC");
       const approveCall = {
         address: addresses.cUSDC,
         abi: cUSDCAbi,
         functionName: "approve" as const,
-        args: [addresses.boon, encApprove] as const,
+        args: [addresses.sigill, encApprove, approveInput.inputProof] as const,
         account: walletClient.account!,
       };
       const approveGas = await simulateAndGetGas(
@@ -228,8 +253,8 @@ export function BuyWizard() {
       // ── 4. Confirm ───────────────────────────────────────
       toast.message("Confirming order");
       const confirmCall = {
-        address: addresses.boon,
-        abi: boonAbi,
+        address: addresses.sigill,
+        abi: sigillAbi,
         functionName: "confirmOrder" as const,
         args: [pendingId] as const,
         account: walletClient.account!,
@@ -237,7 +262,7 @@ export function BuyWizard() {
       const confirmGas = await simulateAndGetGas(
         publicClient,
         confirmCall,
-        GAS_CEILING.boonConfirmOrder,
+        GAS_CEILING.sigillConfirmOrder,
       );
       const confirmHash = await walletClient.writeContract({
         ...confirmCall,
@@ -257,7 +282,7 @@ export function BuyWizard() {
       const log = receipt.logs
         .map((l: (typeof receipt.logs)[number]) => {
           try {
-            const decoded = decodeEventLog({ abi: boonAbi, data: l.data, topics: l.topics });
+            const decoded = decodeEventLog({ abi: sigillAbi, data: l.data, topics: l.topics });
             return decoded.eventName === "OrderInProccessed" ||
               decoded.eventName === "OrderInQueued"
               ? decoded
@@ -280,11 +305,9 @@ export function BuyWizard() {
         ? "Relay queue is full — pick another relay"
         : /Observer not bonded/i.test(msg)
           ? "This relay is no longer bonded — pick another"
-          : /unknown product/i.test(msg)
-            ? "Product isn't active in the catalogue yet — admin must enable it"
-            : /Quote expired/i.test(msg)
-              ? "Quote expired before confirm — start over"
-              : msg.slice(0, 140);
+          : /Quote expired/i.test(msg)
+            ? "Quote expired before confirm — start over"
+            : msg.slice(0, 140);
       toast.error(friendly);
       setPlacing(false);
     }

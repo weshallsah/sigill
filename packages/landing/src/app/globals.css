@@ -1,0 +1,158 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+  --font-serif: var(--font-serif);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-sp: var(--sp);
+  --color-cyan: var(--cyan);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 8px);
+}
+
+:root {
+  --radius: 0.75rem;
+  --background: #f7f6f3;
+  --foreground: #111110;
+  --card: #ffffff;
+  --card-foreground: #111110;
+  --popover: #ffffff;
+  --popover-foreground: #111110;
+  --primary: #111110;
+  --primary-foreground: #f7f6f3;
+  --secondary: #efeee9;
+  --secondary-foreground: #111110;
+  --muted: #efeee9;
+  --muted-foreground: #6e6c66;
+  --accent: #efeee9;
+  --accent-foreground: #111110;
+  --destructive: #c84a3b;
+  --border: rgba(0, 0, 0, 0.08);
+  --input: rgba(0, 0, 0, 0.08);
+  --ring: #a3a3a3;
+  --sp: #3a7a5f;
+  --cyan: #3a7a5f;
+}
+
+.dark {
+  /* Warm near-black, not the harsh #020202 */
+  --background: #0d0c0a;
+  --foreground: #f0ece4;
+  --card: #141310;
+  --card-foreground: #f0ece4;
+  --popover: #141310;
+  --popover-foreground: #f0ece4;
+  --primary: #f0ece4;
+  --primary-foreground: #0d0c0a;
+  --secondary: #1a1815;
+  --secondary-foreground: #f0ece4;
+  --muted: #1a1815;
+  --muted-foreground: #8a857a;
+  --accent: #1a1815;
+  --accent-foreground: #f0ece4;
+  --destructive: #ef4444;
+  --border: rgba(240, 236, 228, 0.08);
+  --input: rgba(240, 236, 228, 0.08);
+  --ring: rgba(240, 236, 228, 0.25);
+  /* Sage shifted halfway toward the app's bright mint (#34d399).
+     Used sparingly: ambient backdrop glow, selection highlights.
+     The literal hero mock uses #34d399 directly so it mirrors the app. */
+  --sp: #7dd4a4;
+  --cyan: #7dd4a4;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+    font-feature-settings: "ss01", "cv11";
+    -webkit-font-smoothing: antialiased;
+  }
+  ::selection {
+    background: rgba(125, 212, 164, 0.25);
+  }
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+/* ──────────────────────────────────────────────────────────────
+   Motion tokens. Following Emil Kowalski's easing blueprint:
+   • ease-out for elements entering the screen
+   • ease-in-out for movement on-screen
+   • subtle, never longer than 600ms outside of marketing moments
+   ────────────────────────────────────────────────────────────── */
+:root {
+  --ease-out-quart: cubic-bezier(0.165, 0.84, 0.44, 1);
+  --ease-out-expo: cubic-bezier(0.19, 1, 0.22, 1);
+  --ease-in-out-cubic: cubic-bezier(0.645, 0.045, 0.355, 1);
+}
+
+/* A floating drift used by the hero card. ease-in-out because the
+   element is already on screen and continuously moving. */
+@keyframes float {
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(-6deg); }
+  50%      { transform: translate3d(0, -10px, 0) rotate(-6deg); }
+}
+
+@keyframes shimmer {
+  0%   { background-position: 200% 50%; }
+  100% { background-position: -200% 50%; }
+}
+
+@keyframes cursor-blink {
+  0%, 50%    { opacity: 1; }
+  51%, 100%  { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

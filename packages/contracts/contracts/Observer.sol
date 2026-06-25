@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.25;
+pragma solidity ^0.8.27;
 
-import "@zamaprotocol/cofhe-contracts/FHE.sol";
-import {InEuint128} from "@zamaprotocol/cofhe-contracts/ICofhe.sol";
+import {FHE, euint64, euint128, ebool, externalEuint64, externalEuint128} from "@fhevm/solidity/lib/FHE.sol";
+import {ZamaEthereumConfig} from "@fhevm/solidity/config/ZamaConfig.sol";
 import "./ConfidentialERC20.sol";
 
-contract Observer {
+/// @dev Ported from Zama CoFHE to Zama FHEVM. Encrypted inputs arrive as
+///      `externalEuintXX + bytes inputProof`; `FHE.fromExternal` replaces
+///      `FHE.asEuintXX(InEuintXX)`; `FHE.ge` replaces `FHE.gte`; the fee maths
+///      uses a scalar divisor (Zama cannot divide by a ciphertext). The
+///      per-handle ACL model and the privacy guarantees are unchanged.
+contract Observer is ZamaEthereumConfig {
     event ObserverRegistered(address, uint256);
     event OrderInProccessed(
         uint256 indexed orderId,
@@ -22,12 +27,12 @@ contract Observer {
     event OrderRejected(uint256 indexed orderId, string reason);
     event OrderRefunded(uint256 indexed orderId);
     // Buyer-side listens for this to learn the encrypted total handle, unseals
-    // it via fhevmjs, then approves cUSDC for exactly that plaintext amount.
+    // it via the Zama relayer SDK, then approves cUSDC for exactly that plaintext amount.
     event OrderQuoted(
         uint256 indexed pendingId,
         address indexed buyer,
         address indexed observer,
-        uint256 productId,
+        uint256 productIdHandle,
         uint256 expectedTotalHandle,
         uint256 expiresAt
     );
@@ -49,7 +54,7 @@ contract Observer {
         // 0 if the buyer's approved amount didn't equal the quoted total —
         // FHE.select zeroes it silently, observer sees 0 and rejects.
         euint64 encPaid;
-        // Split off at fulfillment and sent to PROTOCOL_VAULT.
+        // Split off at fulfillment and sent to PROTOCOL_VALUT.
         euint64 platformFee;
         euint128 encAesKey;
         string ipfsCid;
@@ -68,10 +73,13 @@ contract Observer {
     // Stash of contract-computed totals between quoteOrder and confirmOrder.
     // confirmOrder reads `expectedTotal` and FHE.eq's it against what the
     // buyer actually approved — that's the tamper-resistance guarantee.
+    // productId is stored as an FHE handle (not plaintext) so it never leaks
+    // through calldata or storage. The observer learns it at fulfillment by
+    // decrypting via the ACL grant set in `_quoteOrder`.
     struct PendingOrder {
         address buyer;
         address observer;
-        uint256 productId;
+        euint64 encProductId;
         euint64 expectedTotal;
         euint64 platformFee;
         uint256 expiresAt;
@@ -83,7 +91,7 @@ contract Observer {
     uint32 public constant PRICISION = 1000000;
     // Platform fee — 25 / 10000 = 0.25%.
     uint256 private constant PLATFORM_FEE = 25;
-    address private constant PROTOCOL_VAULT = 0x37DFfFfB73b4A7eE6584F1ea56bac618c29c6882;
+    address private constant PROTOCOL_VALUT = 0x37DFfFfB73b4A7eE6584F1ea56bac618c29c6882;
     ConfidentialERC20 public immutable cUSDC;
 
     address public admin;
@@ -155,18 +163,36 @@ contract Observer {
     /// @notice Step 1 — compute the encrypted total (price + observerFee +
     ///         platformFee) and stash it. Emits OrderQuoted with the handle
     ///         so the buyer's frontend can unseal it and prepare the approve.
-    function _quoteOrder(uint256 productId, address observerAddress, uint64 amountUsdc)
-        internal
-        returns (uint256 pendingId)
-    {
-        require(productActive[productId], "unknown product");
-        require(amountUsdc > 0, "Amount must be > 0");
+    ///
+    ///         Both productId and amount come in as `externalEuint64` handles
+    ///         (covered by a single `inputProof`) so they never appear in
+    ///         calldata as plaintext. The buyer's encrypted product handle
+    ///         gets ACL'd to the observer here, and the observer decrypts
+    ///         it off-chain at fulfilment via the relayer SDK. Product catalog
+    ///         enforcement moves to the observer's PRODUCT_MAP — unknown
+    ///         products get rejected at `_fulfillOrder` and the buyer is
+    ///         refunded same-tx, identical to today's misquote behaviour.
+    function _quoteOrder(
+        externalEuint64 encProductId,
+        address observerAddress,
+        externalEuint64 encAmount,
+        bytes calldata inputProof
+    ) internal returns (uint256 pendingId) {
         require(observerBondAmount[observerAddress] >= MIN_BOND_AMOUNT, "Observer not bonded");
         require(observerDetails[observerAddress].slotLeft > 0, "Observers queue is full");
 
-        euint64 price = FHE.asEuint64(amountUsdc);
+        euint64 productId = FHE.fromExternal(encProductId, inputProof);
+        euint64 price = FHE.fromExternal(encAmount, inputProof);
+
+        // Observer needs decrypt permission on the productId so they can
+        // route it through PRODUCT_MAP at fulfillment. Contract keeps a
+        // handle on it for the eventual order-write step.
+        FHE.allowThis(productId);
+        FHE.allow(productId, observerAddress);
+
         euint64 observerFee = FHE.asEuint64(observerDetails[observerAddress].observerFees);
-        euint64 platformFee = FHE.div(FHE.mul(price, FHE.asEuint64(uint64(PLATFORM_FEE))), FHE.asEuint64(uint64(10000)));
+        // Scalar divisor: Zama cannot divide by a ciphertext. price * 25 / 10000 == 0.25%.
+        euint64 platformFee = FHE.div(FHE.mul(price, FHE.asEuint64(uint64(PLATFORM_FEE))), uint64(10000));
         euint64 total = FHE.add(FHE.add(price, observerFee), platformFee);
 
         FHE.allowThis(total);
@@ -178,13 +204,20 @@ contract Observer {
         pending[pendingId] = PendingOrder({
             buyer: msg.sender,
             observer: observerAddress,
-            productId: productId,
+            encProductId: productId,
             expectedTotal: total,
             platformFee: platformFee,
             expiresAt: exp
         });
 
-        emit OrderQuoted(pendingId, msg.sender, observerAddress, productId, euint64.unwrap(total), exp);
+        emit OrderQuoted(
+            pendingId,
+            msg.sender,
+            observerAddress,
+            uint256(euint64.unwrap(productId)),
+            uint256(euint64.unwrap(total)),
+            exp
+        );
     }
 
     /// @notice Step 2 — pull the buyer's pre-approved allowance, verify it
@@ -199,12 +232,10 @@ contract Observer {
 
         address observerAddr = p.observer;
 
-        // Mint a fresh encProductId from the stashed plaintext — observer
-        // gets ACL so they can decrypt during fulfilment. Buyer never
-        // supplies an einput here, so there's nothing to forge.
-        euint64 productIdHandle = FHE.asEuint64(p.productId);
-        FHE.allowThis(productIdHandle);
-        FHE.allow(productIdHandle, observerAddr);
+        // productId was already encrypted + ACL'd to the observer back in
+        // _quoteOrder. No re-encryption needed; the stashed handle carries
+        // its ACL through to here.
+        euint64 productIdHandle = p.encProductId;
 
         euint64 paid = cUSDC.transferFromAllowance(msg.sender, address(this));
 
@@ -217,7 +248,7 @@ contract Observer {
         // Same-tx refund of the bad amount. Indistinguishable from a 0
         // transfer on the outside — no leak about whether the check passed.
         FHE.allowThis(refundIfBad);
-        FHE.allow(refundIfBad, address(cUSDC));
+        FHE.allowTransient(refundIfBad, address(cUSDC));
         cUSDC.transferEncrypted(msg.sender, refundIfBad);
 
         FHE.allowThis(escrowed);
@@ -256,23 +287,34 @@ contract Observer {
             order.deadline = deadline;
             order.status = Status.Pending;
             emit OrderInProccessed(
-                orderId, msg.sender, euint64.unwrap(productIdHandle), euint64.unwrap(escrowed), observerAddr, deadline
+                orderId,
+                msg.sender,
+                uint256(euint64.unwrap(productIdHandle)),
+                uint256(euint64.unwrap(escrowed)),
+                observerAddr,
+                deadline
             );
         } else {
             order.status = Status.Queued;
             emit OrderInQueued(
-                orderId, msg.sender, euint64.unwrap(productIdHandle), euint64.unwrap(escrowed), observerAddr
+                orderId,
+                msg.sender,
+                uint256(euint64.unwrap(productIdHandle)),
+                uint256(euint64.unwrap(escrowed)),
+                observerAddr
             );
         }
     }
 
-    function _fulfillOrder(uint256 orderId, InEuint128 memory encAesKey, string calldata ipfsCid) internal {
+    function _fulfillOrder(uint256 orderId, externalEuint128 encAesKey, bytes calldata inputProof, string calldata ipfsCid)
+        internal
+    {
         Order storage order = orders[orderId];
         require(msg.sender == order.observer, "Not observer");
         require(order.status == Status.Pending, "Not pending");
         require(block.timestamp <= order.deadline, "Deadline passed");
 
-        euint128 aesKey = FHE.asEuint128(encAesKey);
+        euint128 aesKey = FHE.fromExternal(encAesKey, inputProof);
         FHE.allowThis(aesKey);
         FHE.allow(aesKey, order.buyer);
         observerDetails[msg.sender].slotLeft++;
@@ -309,11 +351,11 @@ contract Observer {
         // platformFee are both 0 — so both transfers are no-ops.
         euint64 observerCut = FHE.sub(order.encPaid, order.platformFee);
         FHE.allowThis(observerCut);
-        FHE.allow(observerCut, address(cUSDC));
+        FHE.allowTransient(observerCut, address(cUSDC));
         cUSDC.transferEncrypted(order.observer, observerCut);
 
-        FHE.allow(order.platformFee, address(cUSDC));
-        cUSDC.transferEncrypted(PROTOCOL_VAULT, order.platformFee);
+        FHE.allowTransient(order.platformFee, address(cUSDC));
+        cUSDC.transferEncrypted(PROTOCOL_VALUT, order.platformFee);
 
         emit OrderFulfilled(orderId, ipfsCid);
         if (orderIndex[msg.sender] < orderQueue[msg.sender].length) {
@@ -329,7 +371,7 @@ contract Observer {
         observerDetails[msg.sender].slotLeft++;
         order.status = Status.Rejected;
 
-        FHE.allow(order.encPaid, address(cUSDC));
+        FHE.allowTransient(order.encPaid, address(cUSDC));
         cUSDC.transferEncrypted(order.buyer, order.encPaid);
 
         orderReject[msg.sender]++;
@@ -351,7 +393,7 @@ contract Observer {
         uint256 slash = this.getObserverBondAmount(order.observer) / 2;
         _setObserverBondAmount(order.observer, slash);
 
-        FHE.allow(order.encPaid, address(cUSDC));
+        FHE.allowTransient(order.encPaid, address(cUSDC));
         cUSDC.transferEncrypted(order.buyer, order.encPaid);
 
         emit OrderRefunded(orderId);
@@ -362,7 +404,7 @@ contract Observer {
     }
 
     /*//////////////////////////////////////////////////////////////
-                            SETTER FUNCTIONS
+                                SETTER FUNCTIONS
     //////////////////////////////////////////////////////////////*/
 
     function _setObserverBondAmount(address observer, uint256 slash) internal {
@@ -370,7 +412,8 @@ contract Observer {
     }
 
     /// @notice Observer updates their flat fee (in cUSDC base units, 6 dec).
-    ///         Effective for all future quoteOrder calls.
+    ///         Effective for all future quoteOrder calls. Set in OBSERVER_FEES
+    ///         env var on the observer daemon and call this once after registering.
     function setObserverFees(uint64 newFees) external {
         require(isObserver[msg.sender], "Not registered");
         observerDetails[msg.sender].observerFees = newFees;
@@ -382,7 +425,7 @@ contract Observer {
     }
 
     /*//////////////////////////////////////////////////////////////
-                          GETTER FUNCTIONS
+                            GETTER FUNCTIONS
     //////////////////////////////////////////////////////////////*/
 
     function getBondAmount() external pure returns (uint256) {
@@ -468,14 +511,14 @@ contract Observer {
         returns (
             address buyer,
             address observer,
-            uint256 productId,
+            euint64 encProductId,
             euint64 expectedTotal,
             euint64 platformFee,
             uint256 expiresAt
         )
     {
         PendingOrder storage p = pending[pendingId];
-        return (p.buyer, p.observer, p.productId, p.expectedTotal, p.platformFee, p.expiresAt);
+        return (p.buyer, p.observer, p.encProductId, p.expectedTotal, p.platformFee, p.expiresAt);
     }
 
     function getObserverDetail() external view returns (ObserverDetails[] memory) {

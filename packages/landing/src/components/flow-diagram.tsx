@@ -30,7 +30,7 @@ const OUTPUTS = [
   { label: "Ethereum Sepolia", caption: "Opaque handles only" },
   { label: "Observer", caption: "Decrypts product ID + paid amount" },
   { label: "IPFS", caption: "AES ciphertext, gibberish on its own" },
-  { label: "Your wallet", caption: "User decryption (EIP-712) of AES key, reads the code" },
+  { label: "Your wallet", caption: "Decrypts AES key (EIP-712), reads code" },
 ] as const;
 
 export function FlowDiagram() {
@@ -239,8 +239,9 @@ function SideBox({
         rx="12"
       />
       {/* Meta · Label · Caption stacked. Captions can be long (e.g.
-          "User decryption (EIP-712) of AES key, reads the code") so they need their
-          own line, not the right-side of the label row. */}
+          "Decrypts AES key (EIP-712), reads code") so they need their
+          own line, not the right-side of the label row. Keep captions
+          short enough to fit BOX_W — SVG <text> does not wrap. */}
       <text
         x={x + 20}
         y={y + 22}
@@ -431,7 +432,7 @@ function MobileBoxGroup({
             {meta}
           </p>
           {/* Stacked, not justify-between. Long captions like
-              "User decryption (EIP-712) of AES key, reads the code" need their own line. */}
+              "Decrypts AES key (EIP-712), reads code" need their own line. */}
           <p className="text-[14px] font-medium leading-snug">{it.label}</p>
           <p className="mt-1 text-[12px] leading-snug text-foreground/55">
             {it.caption}

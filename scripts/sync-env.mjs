@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Read packages/contracts/deployments/base-sepolia.json and write the
+// Read packages/contracts/deployments/eth-sepolia.json and write the
 // addresses into packages/{app,observer}/.env.local. Other keys are left
 // alone — only NEXT_PUBLIC_*_ADDRESS / SIGILL_ADDRESS / CUSDC_ADDRESS /
 // USDC_ADDRESS are touched. Idempotent.
@@ -29,7 +29,7 @@ function loadDotenv(path) {
 }
 loadDotenv(join(root, "packages/contracts/.env"));
 
-const depPath = join(root, "packages/contracts/deployments/base-sepolia.json");
+const depPath = join(root, "packages/contracts/deployments/eth-sepolia.json");
 if (!existsSync(depPath)) {
   console.error(`✗ ${depPath} not found — run \`make deploy\` first`);
   process.exit(1);
@@ -41,7 +41,7 @@ const dep = JSON.parse(readFileSync(depPath, "utf8"));
 // existing USDC_ADDRESS env, doesn't redeploy USDC) so it can drift.
 async function readUnderlying(cusdc) {
   if (!cusdc) return null;
-  const rpcUrl = process.env.BASE_SEPOLIA_RPC_URL || "https://sepolia.base.org";
+  const rpcUrl = process.env.SEPOLIA_RPC_URL || "https://ethereum-sepolia-rpc.publicnode.com";
   // selector for `underlying()` = 0x6f307dc3
   const res = await fetch(rpcUrl, {
     method: "POST",

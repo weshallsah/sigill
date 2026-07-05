@@ -8,6 +8,30 @@ import { fulfillOne } from "./fulfill";
 const MIN_BOND = ethers.parseEther("0.01");
 const STATUS_PENDING = 0;
 
+/**
+ * Run `queryFilter` across [fromBlock, toBlock] in windows of at most
+ * `maxRange` blocks, concatenating the results. Rate-limited RPC providers cap
+ * a single getLogs call to a small span (Alchemy's free tier: 10 blocks, error
+ * -32600 otherwise), so backfills and restart-after-downtime — where the
+ * fromBlock→head gap can be hundreds of blocks — must be chunked or the poll
+ * loop wedges on a range it can never satisfy.
+ */
+async function queryFilterChunked(
+  contract: ethers.Contract,
+  event: ethers.ContractEventName,
+  fromBlock: bigint,
+  toBlock: bigint,
+  maxRange: bigint,
+): Promise<(ethers.EventLog | ethers.Log)[]> {
+  const out: (ethers.EventLog | ethers.Log)[] = [];
+  for (let start = fromBlock; start <= toBlock; start += maxRange) {
+    // Inclusive window: [start, start+maxRange-1] spans maxRange blocks.
+    const end = start + maxRange - 1n < toBlock ? start + maxRange - 1n : toBlock;
+    out.push(...(await contract.queryFilter(event, Number(start), Number(end))));
+  }
+  return out;
+}
+
 async function main() {
   const provider = new ethers.JsonRpcProvider(config.rpcUrl);
   const wallet = new ethers.Wallet(config.privateKey, provider);
@@ -109,8 +133,8 @@ async function main() {
         const activeFilter = sigill.filters.OrderInProccessed!();
         const queuedFilter = sigill.filters.OrderInQueued!();
         const [activeEvents, queuedEvents] = await Promise.all([
-          sigill.queryFilter(activeFilter, Number(fromBlock), Number(latest)),
-          sigill.queryFilter(queuedFilter, Number(fromBlock), Number(latest)),
+          queryFilterChunked(sigill, activeFilter, fromBlock, latest, config.maxBlockRange),
+          queryFilterChunked(sigill, queuedFilter, fromBlock, latest, config.maxBlockRange),
         ]);
         for (const ev of [...activeEvents, ...queuedEvents]) {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -137,7 +161,7 @@ async function main() {
         // ── UnwrapRequested → finalise pending unwrap ────────────────
         if (isUnwrapper) {
           const unwrapFilter = cUSDC.filters.UnwrapRequested!();
-          const unwrapEvents = await cUSDC.queryFilter(unwrapFilter, Number(fromBlock), Number(latest));
+          const unwrapEvents = await queryFilterChunked(cUSDC, unwrapFilter, fromBlock, latest, config.maxBlockRange);
           for (const ev of unwrapEvents) {
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             const args = (ev as any).args as

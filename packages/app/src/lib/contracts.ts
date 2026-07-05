@@ -4,13 +4,20 @@
  * so wagmi can type inline without loading the full artifact JSON.
  */
 
-// Deployed on Ethereum Sepolia (wired in code — no .env required; env still overrides if set).
+// All addresses are dynamic — sourced from env (NEXT_PUBLIC_*_ADDRESS). No
+// hardcoded fallbacks: after `make deploy` the addresses come from
+// packages/app/.env.local (written by scripts/sync-env.mjs) or .env.
+// assertAddresses() below fails fast if any is missing/malformed.
 export const addresses = {
-  sigill: (process.env.NEXT_PUBLIC_SIGILL_ADDRESS ?? "0x8e7CB4BadbA96E8c0e9C41bff9F1005cfC8017AC") as `0x${string}`,
-  cUSDC: (process.env.NEXT_PUBLIC_CUSDC_ADDRESS ?? "0xbAce63bAF8ca78EF3D42E19E460883a149c6816B") as `0x${string}`,
-  USDC: (process.env.NEXT_PUBLIC_USDC_ADDRESS ?? "0x3684c17404CEb39d6de77de6fa1F6Fd345C7D304") as `0x${string}`,
-  observer: (process.env.NEXT_PUBLIC_OBSERVER_ADDRESS ?? "0xeaAA339c87807f4cF62b76652753E66EB9fB2c29") as `0x${string}`,
+  sigill: (process.env.NEXT_PUBLIC_SIGILL_ADDRESS ?? "") as `0x${string}`,
+  cUSDC: (process.env.NEXT_PUBLIC_CUSDC_ADDRESS ?? "") as `0x${string}`,
+  USDC: (process.env.NEXT_PUBLIC_USDC_ADDRESS ?? "") as `0x${string}`,
+  observer: (process.env.NEXT_PUBLIC_OBSERVER_ADDRESS ?? "") as `0x${string}`,
 };
+
+// Observer service URL — HTTP endpoint of the observer daemon / routing server.
+// Dynamic via env; empty string when unset (feature-detect before using).
+export const observerUrl = process.env.NEXT_PUBLIC_OBSERVER_URL ?? "";
 
 export const assertAddresses = () => {
   const ok = (a: string) => /^0x[0-9a-fA-F]{40}$/.test(a);

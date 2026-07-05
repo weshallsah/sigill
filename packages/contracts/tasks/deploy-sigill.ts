@@ -6,6 +6,12 @@ task('deploy-sigill', 'Deploy ConfidentialERC20 (cUSDC) + Sigill').setAction(
 	async (_, hre: HardhatRuntimeEnvironment) => {
 		const { ethers, network } = hre
 
+		// The @fhevm/hardhat-plugin only auto-initializes on its own built-in
+		// tasks; a custom task must initialize the FHEVM CLI API itself before
+		// deploying any FHE contract, or the provider hooks throw
+		// "The Hardhat Fhevm plugin is not initialized."
+		await (hre as any).fhevm.initializeCLIApi()
+
 		const [deployer] = await ethers.getSigners()
 		console.log(`Deploying to ${network.name} with ${deployer.address}`)
 

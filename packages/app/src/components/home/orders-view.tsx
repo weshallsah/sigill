@@ -30,48 +30,49 @@ export function OrdersView() {
     queryKey: ["orders", address, addresses.sigill],
     queryFn: async (): Promise<OrderRow[]> => {
       if (!publicClient || !address) return [];
-      const latest = await publicClient.getBlockNumber();
-      const from = latest > 10_000n ? latest - 10_000n : 0n;
-      // Sigill emits OrderInProccessed (sic) for slotted-active orders and
-      // OrderInQueued for waitlisted ones. Buyer wants to see both lists.
-      const [activeLogs, queuedLogs] = await Promise.all([
-        publicClient.getContractEvents({
-          address: addresses.sigill,
-          abi: sigillAbi,
-          eventName: "OrderInProccessed",
-          args: { buyer: address },
-          fromBlock: from,
-          toBlock: latest,
-        }),
-        publicClient.getContractEvents({
-          address: addresses.sigill,
-          abi: sigillAbi,
-          eventName: "OrderInQueued",
-          args: { buyer: address },
-          fromBlock: from,
-          toBlock: latest,
-        }),
-      ]);
-      const logs = [...activeLogs, ...queuedLogs];
-      const rows = await Promise.all(
-        logs.map(async (log) => {
-          const order = await publicClient.readContract({
-            address: addresses.sigill,
-            abi: sigillAbi,
-            functionName: "getOrder",
-            args: [log.args.orderId!],
-          });
-          return {
-            orderId: log.args.orderId!,
-            buyer: order[0],
-            observer: order[1],
-            encProductId: order[2],
-            encPaid: order[3],
-            deadline: order[7],
-            status: Number(order[8]),
-          } satisfies OrderRow;
-        }),
+      // Iterate order IDs instead of scanning event logs. `orderId` is a
+      // monotonic counter (`orderId = nextOrderId++` in the contract), so all
+      // orders live at ids [0, nextOrderId). getOrder(id) carries the buyer,
+      // which is the same set the OrderInProccessed/OrderInQueued logs covered.
+      //
+      // This deliberately avoids eth_getLogs: rate-limited providers (e.g.
+      // Alchemy's free tier) cap getLogs to a ~10-block range and reject wider
+      // windows with JSON-RPC error -32600, whereas plain eth_call reads have
+      // no range limit and batch cleanly through the http transport.
+      const next = await publicClient.readContract({
+        address: addresses.sigill,
+        abi: sigillAbi,
+        functionName: "nextOrderId",
+      });
+      const total = Number(next);
+      if (total === 0) return [];
+      const me = address.toLowerCase();
+      const all = await Promise.all(
+        Array.from({ length: total }, (_, id) =>
+          publicClient
+            .readContract({
+              address: addresses.sigill,
+              abi: sigillAbi,
+              functionName: "getOrder",
+              args: [BigInt(id)],
+            })
+            .then((order) => ({ id: BigInt(id), order })),
+        ),
       );
+      const rows = all
+        .filter(({ order }) => order[0].toLowerCase() === me)
+        .map(
+          ({ id, order }) =>
+            ({
+              orderId: id,
+              buyer: order[0],
+              observer: order[1],
+              encProductId: order[2],
+              encPaid: order[3],
+              deadline: order[7],
+              status: Number(order[8]),
+            }) satisfies OrderRow,
+        );
       return rows.sort((a, b) => Number(b.orderId - a.orderId));
     },
     refetchInterval: 10_000,

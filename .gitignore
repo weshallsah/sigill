@@ -14,7 +14,6 @@ packages/contracts/coverage
 packages/contracts/coverage.json
 packages/contracts/types
 packages/contracts/typechain-types
-packages/contracts/deployments/localcofhe
 
 # next
 packages/*/.next

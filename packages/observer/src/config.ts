@@ -21,6 +21,8 @@ export const config = {
   chainId: 11155111,
   sigillAddress: req("SIGILL_ADDRESS") as `0x${string}`,
   cUSDCAddress: req("CUSDC_ADDRESS") as `0x${string}`,
+  // Flat fee per order in USDC base units (6 dec), used when self-registering.
+  observerFees: BigInt(opt("OBSERVER_FEES", "0")),
   pollIntervalMs: Number(opt("POLL_INTERVAL_MS", "10000")),
   explorer: "https://sepolia.etherscan.io",
 } as const;

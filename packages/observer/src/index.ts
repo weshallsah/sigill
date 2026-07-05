@@ -22,15 +22,32 @@ async function main() {
   console.log(`  sigill   : ${config.sigillAddress}`);
   console.log(`  cUSDC    : ${config.cUSDCAddress}`);
 
-  // Sanity: are we bonded on this Sigill? If not, fail fast so the operator
-  // registers before the loop starts wasting RPC calls.
-  const bond: bigint = await sigill.getObserverBondAmount(wallet.address);
+  // Are we bonded on this Sigill? If not, self-register (post the bond) so the
+  // operator never has to run the hardhat task by hand. The bond read below is
+  // itself the "already registered" guard: registerObserver has no on-chain
+  // idempotency check, so calling it while already bonded would post a *second*
+  // bond and duplicate this observer in the queue. We only send the tx when the
+  // read shows bond < MIN_BOND.
+  let bond: bigint = await sigill.getObserverBondAmount(wallet.address);
   if (bond < MIN_BOND) {
-    console.error(
-      `\n  ✗ observer not bonded on this Sigill (bond=${ethers.formatEther(bond)} ETH, need ≥ 0.01)\n` +
-        `    register first: cd packages/contracts && OBSERVER_PRIVATE_KEY=… pnpm hardhat register-observer`,
-    );
-    process.exit(1);
+    console.log(`  bond     : not bonded — self-registering (${ethers.formatEther(MIN_BOND)} ETH, fee=${config.observerFees})…`);
+    try {
+      const tx = await sigill.registerObserver(config.observerFees, { value: MIN_BOND });
+      console.log(`  bond     : register tx ${tx.hash} — waiting…`);
+      await tx.wait();
+      bond = await sigill.getObserverBondAmount(wallet.address);
+    } catch (err: unknown) {
+      // A concurrent instance (or a future contract with an idempotency guard)
+      // may make this revert with "already registered" — treat as success if
+      // the on-chain bond is now sufficient; otherwise it's a real failure.
+      const msg = err instanceof Error ? err.message : String(err);
+      bond = await sigill.getObserverBondAmount(wallet.address);
+      if (bond < MIN_BOND) {
+        console.error(`\n  ✗ self-registration failed and observer still not bonded: ${msg}\n`);
+        process.exit(1);
+      }
+      console.log(`  bond     : already registered elsewhere — reusing existing bond`);
+    }
   }
   console.log(`  bond     : ${ethers.formatEther(bond)} ETH ✓`);
 

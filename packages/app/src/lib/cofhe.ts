@@ -39,6 +39,42 @@ async function getInstance(): Promise<FhevmInstance> {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const ethereum = (globalThis as any).window?.ethereum;
       if (!ethereum) throw new Error("No injected wallet found (window.ethereum).");
+      // The Zama relayer verifier/KMS contracts in SepoliaConfig only exist on
+      // Ethereum Sepolia (11155111). If the wallet is on another chain, the SDK
+      // calls eip712Domain() on addresses with no code and ethers throws
+      // BAD_DATA (value="0x"). Prompt the wallet to switch (adding the chain if
+      // it isn't known) before creating the instance.
+      const SEPOLIA_HEX = "0xaa36a7"; // 11155111
+      const chainIdHex: string = await ethereum.request({ method: "eth_chainId" });
+      if (chainIdHex.toLowerCase() !== SEPOLIA_HEX) {
+        try {
+          await ethereum.request({
+            method: "wallet_switchEthereumChain",
+            params: [{ chainId: SEPOLIA_HEX }],
+          });
+        } catch (err: unknown) {
+          // 4902 = chain unknown to the wallet; add it, then it's selected.
+          if ((err as { code?: number })?.code === 4902) {
+            await ethereum.request({
+              method: "wallet_addEthereumChain",
+              params: [
+                {
+                  chainId: SEPOLIA_HEX,
+                  chainName: "Ethereum Sepolia",
+                  nativeCurrency: { name: "Sepolia Ether", symbol: "ETH", decimals: 18 },
+                  rpcUrls: ["https://ethereum-sepolia-rpc.publicnode.com"],
+                  blockExplorerUrls: ["https://sepolia.etherscan.io"],
+                },
+              ],
+            });
+          } else {
+            throw new Error(
+              `Please switch your wallet to Ethereum Sepolia (chainId 11155111). ` +
+                `Current chainId is ${parseInt(chainIdHex, 16)}.`,
+            );
+          }
+        }
+      }
       return createInstance({ ...SepoliaConfig, network: ethereum });
     })().catch((e) => {
       // Allow a later retry if init fails.

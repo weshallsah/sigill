@@ -79,7 +79,27 @@ export async function fulfillOne(
   }
 
   console.log(`${prefix} product=${product.label}, paid=${Number(paid) / 1e6} USDC`);
-  const code = await purchaseGiftCard(product.productId, product.unitPrice, orderId);
+
+  // The Reloadly purchase is the one step that talks to an external provider.
+  // A failure here (bad/expired creds → 401, provider outage, out-of-stock,
+  // undeliverable product) is NOT something retrying the same order will fix,
+  // so we reject the order on-chain — refunding the buyer — rather than
+  // looping forever with the funds held Pending. Genuinely transient FHE
+  // decrypt gaps are handled above via the `null` retry path and never reach
+  // here.
+  let code: string;
+  try {
+    code = await purchaseGiftCard(product.productId, product.unitPrice, orderId);
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    console.log(`${prefix} gift-card purchase failed — rejecting: ${reason}`);
+    // Reloadly can return multi-line JSON error bodies; the on-chain reason
+    // string should stay short and single-line.
+    const onChainReason = `provider error: ${reason}`.replace(/\s+/g, " ").slice(0, 200);
+    const tx = await sigill.rejectOrder(orderId, onChainReason, { gasLimit: FHE_GAS_LIMIT });
+    await tx.wait();
+    return false;
+  }
 
   const aesKey = generateAesKey();
   const payload = aesEncrypt(code, aesKey);

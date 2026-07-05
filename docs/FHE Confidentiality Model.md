@@ -152,7 +152,7 @@ Under the hood, `placeOrder` consumes the encrypted allowance as escrow, grants 
 
 - **[Decentralized Observer System](Decentralized%20Observer%20System.md)** — how observers fulfil orders using the ACL permissions described above.
 - **Sigill Checkout Contract** *(coming soon)* — deep dive on `placeOrder`, `fulfillOrder`, `rejectOrder`, and `refund`.
-- **Confidential Token (cUSDC)** *(coming soon)* — wrap/unwrap flow and the `transferFromAllowance` primitive.
+- **Confidential Token (cUSDC)** *(coming soon)* — the official ERC-7984 wrapper: wrap, operator-model `confidentialTransferFrom`, and the two-step oracle unwrap.
 - **Hybrid Encryption Delivery** *(coming soon)* — how AES-128, IPFS, and FHE combine to deliver gift-card codes.
 
 ***

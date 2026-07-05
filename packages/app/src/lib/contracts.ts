@@ -1,13 +1,5 @@
-/**
- * Addresses + minimal ABIs for Sigill, the confidential USDC wrapper,
- * and the test USDC token. Addresses come from env; ABIs are hand-written
- * so wagmi can type inline without loading the full artifact JSON.
- */
 
-// All addresses are dynamic — sourced from env (NEXT_PUBLIC_*_ADDRESS). No
-// hardcoded fallbacks: after `make deploy` the addresses come from
-// packages/app/.env.local (written by scripts/sync-env.mjs) or .env.
-// assertAddresses() below fails fast if any is missing/malformed.
+
 export const addresses = {
   sigill: (process.env.NEXT_PUBLIC_SIGILL_ADDRESS ?? "") as `0x${string}`,
   cUSDC: (process.env.NEXT_PUBLIC_CUSDC_ADDRESS ?? "") as `0x${string}`,
@@ -15,8 +7,6 @@ export const addresses = {
   observer: (process.env.NEXT_PUBLIC_OBSERVER_ADDRESS ?? "") as `0x${string}`,
 };
 
-// Observer service URL — HTTP endpoint of the observer daemon / routing server.
-// Dynamic via env; empty string when unset (feature-detect before using).
 export const observerUrl = process.env.NEXT_PUBLIC_OBSERVER_URL ?? "";
 
 export const assertAddresses = () => {
@@ -25,13 +15,6 @@ export const assertAddresses = () => {
     if (!ok(v)) throw new Error(`address for ${k} is not set`);
   }
 };
-
-// Zama FHEVM encrypted inputs are passed as an `externalEuintXX` handle
-// (ABI-encoded as `bytes32`) plus a single `bytes inputProof` covering all
-// handles in the same `createEncryptedInput(...).encrypt()` batch. The handle
-// type alias below documents intent; the proof is a plain `bytes` arg.
-//   externalEuint64  → bytes32
-//   externalEuint128 → bytes32
 
 // ─── USDC / MockUSDC ─────────────────────────────────────
 export const usdcAbi = [
@@ -82,115 +65,116 @@ export const usdcAbi = [
   },
 ] as const;
 
-// ─── ConfidentialERC20 ───────────────────────────────────
+// ─── cUSDC — official Zama ERC-7984 wrapper ──────────────
+
 export const cUSDCAbi = [
   {
-    name: "balanceOf",
+    name: "confidentialBalanceOf",
     type: "function",
     stateMutability: "view",
     inputs: [{ name: "account", type: "address" }],
-    outputs: [{ type: "uint256" }], // euint64 handle
+    outputs: [{ type: "bytes32" }], // euint64 handle
   },
   {
-    name: "allowance",
+    name: "isOperator",
     type: "function",
     stateMutability: "view",
     inputs: [
-      { name: "owner", type: "address" },
+      { name: "holder", type: "address" },
       { name: "spender", type: "address" },
     ],
-    outputs: [{ type: "uint256" }],
+    outputs: [{ type: "bool" }],
+  },
+
+  {
+    name: "setOperator",
+    type: "function",
+    stateMutability: "nonpayable",
+    inputs: [
+      { name: "operator", type: "address" },
+      { name: "until", type: "uint48" },
+    ],
+    outputs: [],
   },
   {
     name: "wrap",
     type: "function",
     stateMutability: "nonpayable",
-    inputs: [{ name: "amount", type: "uint64" }],
-    outputs: [],
-  },
-  // EOA-facing approve: encrypted amount (externalEuint64 = bytes32) + proof.
-  {
-    name: "approve",
-    type: "function",
-    stateMutability: "nonpayable",
-    inputs: [
-      { name: "spender", type: "address" },
-      { name: "encAmount", type: "bytes32" },
-      { name: "inputProof", type: "bytes" },
-    ],
-    outputs: [{ type: "uint256" }], // euint64 handle
-  },
-  {
-    name: "transfer",
-    type: "function",
-    stateMutability: "nonpayable",
     inputs: [
       { name: "to", type: "address" },
-      { name: "encAmount", type: "bytes32" },
-      { name: "inputProof", type: "bytes" },
+      { name: "amount", type: "uint256" },
     ],
-    outputs: [{ name: "transferred", type: "uint256" }],
+    outputs: [{ type: "bytes32" }],
   },
   {
-    name: "transferFrom",
+    name: "rate",
+    type: "function",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [{ type: "uint256" }],
+  },
+  {
+    name: "underlying",
+    type: "function",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [{ type: "address" }],
+  },
+
+  {
+    name: "unwrap",
     type: "function",
     stateMutability: "nonpayable",
     inputs: [
       { name: "from", type: "address" },
       { name: "to", type: "address" },
-      { name: "encAmount", type: "bytes32" },
+      { name: "encryptedAmount", type: "bytes32" },
       { name: "inputProof", type: "bytes" },
     ],
-    outputs: [{ name: "transferred", type: "uint256" }],
+    outputs: [{ type: "bytes32" }], // unwrapRequestId
   },
   {
-    name: "requestUnwrap",
+    name: "finalizeUnwrap",
     type: "function",
     stateMutability: "nonpayable",
     inputs: [
-      { name: "encAmount", type: "bytes32" },
-      { name: "inputProof", type: "bytes" },
-    ],
-    outputs: [{ name: "unwrapId", type: "uint256" }],
-  },
-  {
-    name: "claimUnwrap",
-    type: "function",
-    stateMutability: "nonpayable",
-    inputs: [
-      { name: "unwrapId", type: "uint256" },
-      { name: "plain", type: "uint64" },
+      { name: "unwrapRequestId", type: "bytes32" },
+      { name: "unwrapAmountCleartext", type: "uint64" },
+      { name: "decryptionProof", type: "bytes" },
     ],
     outputs: [],
+  },
+  {
+    name: "unwrapRequester",
+    type: "function",
+    stateMutability: "view",
+    inputs: [{ name: "unwrapRequestId", type: "bytes32" }],
+    outputs: [{ type: "address" }],
   },
   {
     type: "event",
     name: "UnwrapRequested",
     inputs: [
-      { name: "unwrapId", type: "uint256", indexed: true },
-      { name: "from", type: "address", indexed: true },
-      { name: "encAmountHandle", type: "uint256", indexed: false },
+      { name: "receiver", type: "address", indexed: true },
+      { name: "unwrapRequestId", type: "bytes32", indexed: true },
+      { name: "amount", type: "bytes32", indexed: false },
     ],
   },
   {
     type: "event",
-    name: "UnwrapClaimed",
+    name: "UnwrapFinalized",
     inputs: [
-      { name: "unwrapId", type: "uint256", indexed: true },
-      { name: "to", type: "address", indexed: true },
-      { name: "amount", type: "uint256", indexed: false },
+      { name: "receiver", type: "address", indexed: true },
+      { name: "unwrapRequestId", type: "bytes32", indexed: true },
+      { name: "encryptedAmount", type: "bytes32", indexed: false },
+      { name: "cleartextAmount", type: "uint64", indexed: false },
     ],
   },
 ] as const;
 
 // ─── Sigill ──────────────────────────────────────────────
 export const sigillAbi = [
-  // Step 1 of the two-step checkout. Both productId and amount come in as
-  // externalEuint64 ciphertexts (bytes32 handles) under a single inputProof,
-  // so neither appears in calldata as plaintext — mempool watchers + archive
-  // nodes can't tell what was bought or how much. Returns `pendingId`, emits
-  // OrderQuoted with the encrypted total handle the buyer must decrypt
-  // (userDecrypt) and re-encrypt for the cUSDC approve.
+
   {
     name: "quoteOrder",
     type: "function",
@@ -203,8 +187,7 @@ export const sigillAbi = [
     ],
     outputs: [{ name: "pendingId", type: "uint256" }],
   },
-  // Step 2. Reads the buyer's pre-approved cUSDC allowance, FHE.eq-verifies
-  // it against the stored expectedTotal, refunds in-place on mismatch.
+
   {
     name: "confirmOrder",
     type: "function",
@@ -212,9 +195,7 @@ export const sigillAbi = [
     inputs: [{ name: "pendingId", type: "uint256" }],
     outputs: [],
   },
-  // 9-tuple now — `platformFee` was inserted at index 4 in the new
-  // contract so the observer's cut (encPaid - platformFee) can be split
-  // off at fulfillment without leaking the breakdown.
+
   {
     name: "getOrder",
     type: "function",
@@ -274,13 +255,7 @@ export const sigillAbi = [
     inputs: [],
     outputs: [{ type: "uint32" }],
   },
-  // Roster — replaces the static OBSERVERS placeholder list. Returns one
-  // ObserverDetails per registered observer. Field names mirror the contract
-  // (`sucessRate`, `soltSize` typos kept intentionally so the ABI matches).
-  // `observerFees` is now plaintext (uint64) in cUSDC base units. The
-  // contract re-encrypts it inside `_quoteOrder` only for the FHE math —
-  // the on-chain storage and getter return the raw amount, so the picker
-  // can display the relay's fee directly without a decrypt step.
+
   {
     name: "getObserverDetail",
     type: "function",
@@ -334,8 +309,7 @@ export const sigillAbi = [
     inputs: [{ name: "observer", type: "address" }],
     outputs: [{ type: "uint256" }],
   },
-  // Despite the name, this returns pending count (queue length minus orders
-  // already processed) — not failed count. Useful as a queue-depth indicator.
+
   {
     name: "getOrderFailed",
     type: "function",
@@ -364,9 +338,7 @@ export const sigillAbi = [
     inputs: [{ name: "orderId", type: "uint256" }],
     outputs: [],
   },
-  // Emitted by quoteOrder (step 1). `expectedTotalHandle` is the euint64
-  // handle for (amount + observerFee + platformFee) that the buyer must
-  // decrypt (userDecrypt), then re-encrypt + approve before calling confirmOrder.
+
   {
     type: "event",
     name: "OrderQuoted",
@@ -379,12 +351,7 @@ export const sigillAbi = [
       { name: "expiresAt", type: "uint256" },
     ],
   },
-  // confirmOrder emits one of two events depending on whether the picked
-  // observer has slot capacity at the time of the call:
-  //   • OrderInProccessed (sic — typo preserved on-chain) when slotted active
-  //   • OrderInQueued                                     when waitlisted
-  // Both carry `orderId` as the first indexed arg, which is all the buy
-  // wizard needs to navigate to the order page.
+
   {
     type: "event",
     name: "OrderInProccessed",
@@ -426,26 +393,16 @@ export const sigillAbi = [
   },
 ] as const;
 
-// Mirrors `enum Status` in packages/contracts/contracts/Observer.sol — the
-// indices are what `getOrder().status` returns. Keep these in lockstep.
 export const ORDER_STATUS = [
   "Pending",    // 0
-  "Processing", // 1 — observer pulled it out of the queue, fulfillOrder in flight
+  "Processing", 
   "Fulfilled",  // 2
   "Refunded",   // 3 — buyer reclaimed escrow after deadline
   "Rejected",   // 4 — observer marked invalid (e.g. unknown product)
-  "Queued",     // 5 — waitlisted behind an active order on the same observer
+  "Queued",     
 ] as const;
 export type OrderStatus = (typeof ORDER_STATUS)[number];
 
-// Product catalogue. Only id=1 is wired on-chain right now (productActive[1]
-// is set, observer's PRODUCT_MAP routes 1 → Reloadly App Store & iTUNES US).
-// Coming-soon entries are display-only: their `id` does not correspond to an
-// active on-chain product, picking them is blocked client-side, and they're
-// rendered greyed out in the picker.
-//
-// Icons: simpleicons.org CDN SVGs. White variant works against the dark
-// editorial palette; brand-coloured variants used where they read cleaner.
 export const PRODUCTS = [
   {
     id: 1,
@@ -484,7 +441,7 @@ export const PRODUCTS = [
     label: "Xbox Live",
     face: 5,
     priceUsdc: 5,
-    // Locally hosted PNG (simpleicons' xbox glyph reads poorly against the dark theme).
+
     icon: "/xbox.png",
     comingSoon: true,
   },
@@ -516,26 +473,13 @@ export const PRODUCTS = [
 
 export type Product = (typeof PRODUCTS)[number];
 
-// Live observer roster — fetched from `getObserverDetail()` at runtime. The
-// previous static OBSERVERS array (1 active + 3 "Coming soon" placeholders)
-// is replaced by this view-derived shape.
-//
-// We deliberately do NOT use the contract's `sucessRate` field. The on-chain
-// math in `_fulfillOrder` cancels out the precision multiplier:
-//   completeness = (orderCompleted * 1e6) / (orderIndex * 1e6 - orderReject)
-// which collapses to ~1 for any observer with ≥1 fulfillment. Until that's
-// fixed and redeployed, the app reads `getOrderCompleted(addr)` directly and
-// shows the absolute count instead of a percentage.
 export type ObserverEntry = {
   id: string; // checksummed address — stable for keying React lists
   address: `0x${string}`;
   ordersCompleted: bigint; // from getOrderCompleted(addr)
   slotLeft: bigint;
   slotSize: bigint;
-  // Flat fee the relay charges per order, in cUSDC base units (6 decimals).
-  // Read directly from getObserverDetail — plaintext on-chain since the
-  // contract switched from euint64 → uint64 (re-encrypted only inside the
-  // quote computation).
+
   feeUsdc: bigint;
   status: "online" | "full";
 };

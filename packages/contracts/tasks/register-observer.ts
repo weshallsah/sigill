@@ -12,8 +12,6 @@ task('register-observer', 'Register observer with bond on Sigill').setAction(
 			return
 		}
 
-		// OBSERVER_FEES: flat fee in USDC base units (6 dec). 0 = free.
-		// Set this in your .env before running, e.g. OBSERVER_FEES=500000 for 0.50 USDC.
 		const observerFees = BigInt(process.env.OBSERVER_FEES ?? '0')
 
 		const signers = await ethers.getSigners()

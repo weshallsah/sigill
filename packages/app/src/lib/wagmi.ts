@@ -8,9 +8,6 @@ import {
 import { createConfig, http } from "wagmi";
 import { sepolia } from "wagmi/chains";
 
-// In the browser we go through our own /api/rpc proxy — the real
-// provider URL is a server-only secret. On the server (SSR) we call
-// upstream directly since there's no relative URL to speak of.
 const rpcUrl =
   typeof window === "undefined"
     ? process.env.SEPOLIA_RPC_URL ?? "https://ethereum-sepolia-rpc.publicnode.com"

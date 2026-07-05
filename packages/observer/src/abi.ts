@@ -1,9 +1,4 @@
-// Hand-written minimal ABIs — we only need what the observer actually calls.
-//
-// Zama FHEVM encrypted inputs are an `externalEuintN` handle (a bytes32) plus a
-// separate `bytes inputProof`, NOT the CoFHE InEuint struct. So every call that
-// took an encrypted input now takes two params: the bytes32 handle and the
-// trailing inputProof.
+
 
 export const SigillAbi = [
   {
@@ -20,11 +15,7 @@ export const SigillAbi = [
     inputs: [{ name: "observer", type: "address" }],
     outputs: [{ type: "uint256" }],
   },
-  // 9-tuple now — `platformFee` was inserted at index 4 in the new contract.
-  // Keeping the 8-tuple ABI here made ethers decode the wrong fields:
-  // `status` was read from a high uint256 (the on-chain deadline), so the
-  // observer's `status !== Pending` short-circuit always fired and the daemon
-  // silently dropped every order.
+
   {
     name: "getOrder",
     type: "function",
@@ -64,9 +55,7 @@ export const SigillAbi = [
     ],
     outputs: [],
   },
-  // Sigill emits one of two events on placeOrder depending on whether the
-  // picked observer had a free slot. Both carry orderId as the first indexed
-  // arg, which is all the daemon needs to dispatch.
+
   {
     type: "event",
     name: "OrderInProccessed",
@@ -94,57 +83,49 @@ export const SigillAbi = [
 
 export const CUsdcAbi = [
   {
-    name: "balanceOf",
+    name: "confidentialBalanceOf",
     type: "function",
     stateMutability: "view",
     inputs: [{ name: "account", type: "address" }],
-    outputs: [{ type: "uint256" }],
+    outputs: [{ type: "bytes32" }], // euint64 handle
   },
   {
-    name: "requestUnwrap",
+    name: "unwrap",
     type: "function",
     stateMutability: "nonpayable",
     inputs: [
-      { name: "encAmount", type: "bytes32" }, // externalEuint64
+      { name: "from", type: "address" },
+      { name: "to", type: "address" },
+      { name: "encryptedAmount", type: "bytes32" }, // externalEuint64
       { name: "inputProof", type: "bytes" },
     ],
-    outputs: [{ name: "unwrapId", type: "uint256" }],
+    outputs: [{ type: "bytes32" }], // unwrapRequestId
   },
   {
-    name: "claimUnwrap",
+    name: "finalizeUnwrap",
     type: "function",
     stateMutability: "nonpayable",
     inputs: [
-      { name: "unwrapId", type: "uint256" },
-      { name: "plain", type: "uint64" },
+      { name: "unwrapRequestId", type: "bytes32" },
+      { name: "unwrapAmountCleartext", type: "uint64" },
+      { name: "decryptionProof", type: "bytes" },
     ],
     outputs: [],
   },
   {
-    name: "pendingUnwraps",
+    name: "unwrapRequester",
     type: "function",
     stateMutability: "view",
-    inputs: [{ name: "", type: "uint256" }],
-    outputs: [
-      { name: "recipient", type: "address" },
-      { name: "encAmount", type: "uint256" },
-      { name: "claimed", type: "bool" },
-    ],
-  },
-  {
-    name: "unwrapper",
-    type: "function",
-    stateMutability: "view",
-    inputs: [],
+    inputs: [{ name: "unwrapRequestId", type: "bytes32" }],
     outputs: [{ type: "address" }],
   },
   {
     type: "event",
     name: "UnwrapRequested",
     inputs: [
-      { name: "unwrapId", type: "uint256", indexed: true },
-      { name: "from", type: "address", indexed: true },
-      { name: "encAmountHandle", type: "uint256", indexed: false },
+      { name: "receiver", type: "address", indexed: true },
+      { name: "unwrapRequestId", type: "bytes32", indexed: true },
+      { name: "amount", type: "bytes32", indexed: false },
     ],
   },
 ] as const;

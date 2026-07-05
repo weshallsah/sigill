@@ -9,8 +9,6 @@ import { EASE_OUT } from "@/lib/motion";
 import { shortAddr } from "@/lib/format";
 import { Spinner } from "@/components/spinner";
 
-// 6-decimal cUSDC base units → human string. `freeAsLabel` renders 0 as
-// "Free" rather than "0 USDC" — used for the relay fee row.
 function formatUsdc(
   value: bigint,
   opts: { freeAsLabel?: boolean } = {},
@@ -44,9 +42,7 @@ export function ConfirmStep({
     observer.ordersCompleted > 0n
       ? `${observer.ordersCompleted} order${observer.ordersCompleted === 1n ? "" : "s"} fulfilled`
       : "no track record yet";
-  // All three components are plaintext at this step. The on-chain contract
-  // re-encrypts them for the quote total via FHE, but the user-facing math
-  // is the same: total = card price + relay fee + 0.25% of card price.
+
   const priceBase = BigInt(product.priceUsdc) * 1_000_000n;
   const platformFeeBase = (priceBase * 25n) / 10_000n;
   const feeIsHandle =
@@ -81,8 +77,9 @@ export function ConfirmStep({
         </div>
         <div className="px-5 py-3 border-t border-white/4">
           <p className="text-[11.5px] text-muted-foreground/55 leading-relaxed">
-            Three transactions: <span className="text-foreground/75">quoteOrder</span> for an encrypted total,
-            approve sealed cUSDC, then <span className="text-foreground/75">confirmOrder</span>.
+            Two transactions: <span className="text-foreground/75">quoteOrder</span> for an encrypted total,
+            then <span className="text-foreground/75">confirmOrder</span> — Sigill pulls the sealed total
+            itself as an ERC-7984 operator (a one-time authorization on first order).
             The observer unseals, fulfils, and drops a code only your wallet can open.
           </p>
         </div>

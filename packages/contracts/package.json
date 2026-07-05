@@ -9,7 +9,7 @@
 		"clean": "rimraf ./artifacts ./cache ./typechain-types",
 		"deploy": "hardhat deploy-sigill",
 		"register": "hardhat register-observer",
-		"e2e": "hardhat run scripts/e2e-cusdc-v3.ts",
+		"e2e": "hardhat run scripts/smoke-operator-e2e.ts",
 		"test": "hardhat test --network hardhat"
 	},
 	"license": "MIT",
@@ -36,6 +36,7 @@
 	},
 	"dependencies": {
 		"@fhevm/solidity": "^0.11.1",
+		"@openzeppelin/confidential-contracts": "^0.5.1",
 		"@zama-fhe/relayer-sdk": "0.4.1",
 		"encrypted-types": "^0.0.4"
 	}

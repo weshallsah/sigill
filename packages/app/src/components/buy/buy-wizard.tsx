@@ -16,7 +16,7 @@ import {
 } from "@/lib/contracts";
 
 import { useObservers } from "@/hooks/use-observers";
-import { ensureCofheConnected } from "@/lib/cofhe";
+import { ensureZamaConnected } from "@/lib/zama";
 import { simulateAndGetGas, GAS_CEILING } from "@/lib/gas";
 import { EASE_OUT, stepVariants } from "@/lib/motion";
 import { ProductStep } from "./step-product";
@@ -28,8 +28,10 @@ type Step = 0 | 1 | 2;
 const STEPS = [
   { title: "Pick card", desc: "Three Amazon denominations, sealed with FHE." },
   { title: "Pick relay", desc: "Which observer fulfils the order." },
-  { title: "Confirm", desc: "Three tx — quote, approve sealed cUSDC, confirm." },
+  { title: "Confirm", desc: "Two tx — quote, then confirm. Sigill pulls the sealed total itself." },
 ] as const;
+
+const OPERATOR_WINDOW_SECONDS = 180n * 24n * 60n * 60n; // 180 days
 
 export function BuyWizard() {
   const router = useRouter();
@@ -53,12 +55,13 @@ export function BuyWizard() {
   const { data: cUSDCBalanceHandle } = useReadContract({
     address: addresses.cUSDC,
     abi: cUSDCAbi,
-    functionName: "balanceOf",
+    functionName: "confidentialBalanceOf",
     args: address ? [address] : undefined,
     query: { enabled: !!address },
   });
 
-  const hasSealedBalance = (cUSDCBalanceHandle ?? 0n) > 0n;
+  const balanceHandleBig = cUSDCBalanceHandle ? BigInt(cUSDCBalanceHandle) : 0n;
+  const hasSealedBalance = balanceHandleBig > 0n;
 
   function go(delta: number) {
     setDir(delta);
@@ -68,10 +71,6 @@ export function BuyWizard() {
   async function handlePlace() {
     if (!product || !selectedObserver || !publicClient || !walletClient) return;
     if (product.comingSoon) {
-      // Defensive: the picker disables coming-soon rows so this can't trigger
-      // through the UI, but reject anyway in case state was poked externally.
-      // The on-chain product isn't activated either, so quoteOrder would
-      // revert "unknown product" — we just want a cleaner error than that.
       toast.error(`${product.label} is coming soon — not orderable yet`);
       return;
     }
@@ -82,17 +81,43 @@ export function BuyWizard() {
     try {
       setPlacing(true);
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const client = await ensureCofheConnected(publicClient as any, walletClient);
+      const client = await ensureZamaConnected(publicClient as any, walletClient);
+
+      // ── 0. Operator grant (one-time) ─────────────────────
+
+      const isOp = await publicClient.readContract({
+        address: addresses.cUSDC,
+        abi: cUSDCAbi,
+        functionName: "isOperator",
+        args: [walletClient.account!.address, addresses.sigill],
+      });
+      if (!isOp) {
+        toast.message("Authorizing Sigill (one-time)");
+        const until = BigInt(Math.floor(Date.now() / 1000)) + OPERATOR_WINDOW_SECONDS;
+        const opCall = {
+          address: addresses.cUSDC,
+          abi: cUSDCAbi,
+          functionName: "setOperator" as const,
+          args: [addresses.sigill, Number(until)] as const,
+          account: walletClient.account!,
+        };
+        const opGas = await simulateAndGetGas(
+          publicClient,
+          opCall,
+          GAS_CEILING.cusdcSetOperator,
+        );
+        const opHash = await walletClient.writeContract({
+          ...opCall,
+          chain: walletClient.chain,
+          gas: opGas,
+        });
+        const opReceipt = await publicClient.waitForTransactionReceipt({ hash: opHash });
+        if (opReceipt.status !== "success") {
+          throw new Error("Operator authorization reverted — try again");
+        }
+      }
 
       // ── 1. Quote ─────────────────────────────────────────
-      //      Both productId and the gift-card amount go in as externalEuint64
-      //      ciphertexts (bytes32 handles) under a single inputProof, bound to
-      //      (sigill, buyer), so neither value appears in calldata as plaintext.
-      //      The contract computes (amount + observerFee + 0.25% platformFee)
-      //      entirely in the encrypted domain and emits OrderQuoted with
-      //      handles for the productId + total. Catalog enforcement moves
-      //      to the observer's PRODUCT_MAP — unknown products get rejected
-      //      at fulfillment (escrow refunds same-tx via FHE.eq mismatch).
       toast.message("Encrypting order");
       const quoteInput = await client.encryptAmounts(addresses.sigill, [
         BigInt(product.id),
@@ -147,61 +172,23 @@ export function BuyWizard() {
       const pendingId = quotedLog.args.pendingId as bigint;
       const expectedTotalHandle = quotedLog.args.expectedTotalHandle as bigint;
 
-      // ── 2. Unseal the quoted total ───────────────────────
-      //      Buyer has ACL on the handle (granted in _quoteOrder). Retry
-      //      the decrypt loop because the FHE network can lag a few seconds
-      //      behind the on-chain block, especially on Ethereum Sepolia. The
-      //      total handle was allowThis'd by Sigill, so decrypt against it.
-      toast.message("Unsealing quoted total");
-      let quotedTotal: bigint | null = null;
-      for (let i = 0; i < 10; i++) {
-        try {
-          const result = await client.decryptHandle(
-            expectedTotalHandle,
-            addresses.sigill,
-          );
-          if (result !== undefined && result !== null) {
-            quotedTotal = result;
-            break;
-          }
-        } catch {
-          // still processing — retry
-        }
-        await new Promise((r) => setTimeout(r, 3000));
-      }
-      if (quotedTotal === null) {
-        throw new Error("Could not unseal quoted total — try again in a moment");
-      }
-
-      // ── 2b. Pre-flight balance check ──────────────────────
-      //       cUSDC._clampToBalance returns 0 (not partial) when the
-      //       buyer's sealed balance is below the approved amount. So
-      //       even being 1 base unit short results in transferred=0,
-      //       FHE.eq mismatch in confirmOrder, escrow zeroed, observer
-      //       rejects. Catch it pre-tx by unsealing the buyer's own
-      //       balance handle (buyer always has ACL on their own balance)
-      //       and comparing against the quoted total. Bails early with
-      //       a clear "wrap more USDC" message so the buyer doesn't
-      //       burn ~$0.10 of gas on an approve + confirm + refund dance.
-      if (cUSDCBalanceHandle && cUSDCBalanceHandle !== 0n) {
+      // ── 2. Pre-flight balance check (best-effort, silent) ─
+      if (balanceHandleBig !== 0n) {
         toast.message("Checking sealed balance");
         let sealedBal: bigint | null = null;
-        for (let i = 0; i < 10; i++) {
+        let quotedTotal: bigint | null = null;
+        for (let i = 0; i < 4 && (sealedBal === null || quotedTotal === null); i++) {
           try {
-            const result = await client.decryptHandle(
-              cUSDCBalanceHandle,
-              addresses.cUSDC,
-            );
-            if (result !== undefined && result !== null) {
-              sealedBal = result;
-              break;
-            }
-          } catch {
-            // threshold network still processing — retry
+            sealedBal ??= await client.decryptHandle(balanceHandleBig, addresses.cUSDC);
+          } catch { /* relayer lag — retry */ }
+          try {
+            quotedTotal ??= await client.decryptHandle(expectedTotalHandle, addresses.sigill);
+          } catch { /* relayer lag — retry */ }
+          if (sealedBal === null || quotedTotal === null) {
+            await new Promise((r) => setTimeout(r, 2500));
           }
-          await new Promise((r) => setTimeout(r, 3000));
         }
-        if (sealedBal !== null && sealedBal < quotedTotal) {
+        if (sealedBal !== null && quotedTotal !== null && sealedBal < quotedTotal) {
           const fmt = (v: bigint) => {
             const whole = v / 1_000_000n;
             const frac = (v % 1_000_000n).toString().padStart(6, "0").slice(0, 2).replace(/0+$/, "");
@@ -214,43 +201,8 @@ export function BuyWizard() {
         }
       }
 
-      // ── 3. Encrypted approve for exactly the quoted total ─
-      //      confirmOrder uses FHE.eq to compare the pulled allowance
-      //      against the stored expectedTotal; any deviance results in a
-      //      silent refund (the order escrow becomes 0 and the observer
-      //      rejects). So we must approve the exact unsealed amount.
-      toast.message("Encrypting allowance");
-      const approveInput = await client.encryptAmounts(addresses.cUSDC, [
-        quotedTotal,
-      ]);
-      const [encApprove] = approveInput.handles;
+      // ── 3. Confirm ───────────────────────────────────────
 
-      toast.message("Approving sealed cUSDC");
-      const approveCall = {
-        address: addresses.cUSDC,
-        abi: cUSDCAbi,
-        functionName: "approve" as const,
-        args: [addresses.sigill, encApprove, approveInput.inputProof] as const,
-        account: walletClient.account!,
-      };
-      const approveGas = await simulateAndGetGas(
-        publicClient,
-        approveCall,
-        GAS_CEILING.cusdcApprove,
-      );
-      const approveHash = await walletClient.writeContract({
-        ...approveCall,
-        chain: walletClient.chain,
-        gas: approveGas,
-      });
-      const approveReceipt = await publicClient.waitForTransactionReceipt({
-        hash: approveHash,
-      });
-      if (approveReceipt.status !== "success") {
-        throw new Error("cUSDC approval reverted — try again");
-      }
-
-      // ── 4. Confirm ───────────────────────────────────────
       toast.message("Confirming order");
       const confirmCall = {
         address: addresses.sigill,
@@ -276,9 +228,6 @@ export function BuyWizard() {
         throw new Error("confirmOrder reverted — sealed balance may be insufficient");
       }
 
-      // confirmOrder emits one of two events depending on the relay's
-      // slot capacity at confirm time: OrderInProccessed (sic, kept to
-      // match the on-chain typo) or OrderInQueued. Both carry orderId.
       const log = receipt.logs
         .map((l: (typeof receipt.logs)[number]) => {
           try {

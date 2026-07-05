@@ -15,7 +15,7 @@ task('deploy-usdc', 'Deploy a mintable MockUSDC (used as test USDC on Ethereum S
 		saveDeployment(network.name, 'MockUSDC', address)
 
 		console.log(`  MockUSDC: ${address}`)
-		// RPC replica may lag — retry balanceOf up to 5s before giving up.
+
 		let balance = 0n
 		for (let i = 0; i < 5; i++) {
 			try {

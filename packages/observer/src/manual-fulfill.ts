@@ -10,7 +10,7 @@
 import { ethers } from "ethers";
 
 import { config } from "./config";
-import { CUsdcAbi, SigillAbi } from "./abi";
+import { SigillAbi } from "./abi";
 import { getInstance } from "./fhe";
 import { fulfillOne } from "./fulfill";
 
@@ -24,9 +24,6 @@ async function main() {
   const provider = new ethers.JsonRpcProvider(config.rpcUrl);
   const wallet = new ethers.Wallet(config.privateKey, provider);
   const sigill = new ethers.Contract(config.sigillAddress, SigillAbi, wallet) as unknown as ethers.Contract;
-  // cUSDC isn't strictly needed for fulfillOne, but the import keeps the
-  // surface identical to index.ts in case we extend this later.
-  void (new ethers.Contract(config.cUSDCAddress, CUsdcAbi, wallet) as unknown as ethers.Contract);
 
   console.log(`╔══════════════════════════════════════════════╗`);
   console.log(`║   Sigill — manual fulfil order #${orderId}`);

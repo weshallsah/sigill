@@ -23,7 +23,7 @@ import {
 import { addresses, cUSDCAbi, usdcAbi } from "@/lib/contracts";
 import { CUsdcIcon, UsdcIcon } from "@/components/icons";
 import { Spinner } from "@/components/spinner";
-import { ensureCofheConnected } from "@/lib/cofhe";
+import { ensureZamaConnected } from "@/lib/zama";
 import { formatUsdc } from "@/lib/format";
 import { simulateAndGetGas, GAS_CEILING } from "@/lib/gas";
 import { EASE_OUT } from "@/lib/motion";
@@ -63,20 +63,22 @@ export function BalancesPanel() {
     query: { enabled: !!address, refetchInterval: 5_000 },
   });
 
-  const { data: cUSDCHandle, refetch: refetchCUsdc } = useReadContract({
+  const { data: cUSDCHandleHex, refetch: refetchCUsdc } = useReadContract({
     address: addresses.cUSDC,
     abi: cUSDCAbi,
-    functionName: "balanceOf",
+    functionName: "confidentialBalanceOf",
     args: address ? [address] : undefined,
     query: { enabled: !!address, refetchInterval: 5_000 },
   });
+
+  const cUSDCHandle = cUSDCHandleHex ? BigInt(cUSDCHandleHex) : 0n;
 
   const amountNum = Number(amount);
   const amountRaw =
     Number.isFinite(amountNum) && amountNum > 0
       ? BigInt(Math.floor(amountNum * 1_000_000))
       : 0n;
-  const handle = (cUSDCHandle as bigint | undefined) ?? 0n;
+  const handle = cUSDCHandle;
   const hasSealed = handle > 0n;
   const tooMuchUsdc = mode === "wrap" && amountRaw > (usdcBalance ?? 0n);
   const canSubmit =
@@ -85,7 +87,6 @@ export function BalancesPanel() {
     !unwrapping &&
     (mode === "wrap" ? amountRaw > 0n && !tooMuchUsdc : hasSealed);
 
-  // Drop stale reveal if the handle rotated (e.g. after a wrap)
   const currentReveal =
     revealed && revealed.handle === handle ? revealed : null;
 
@@ -132,7 +133,7 @@ export function BalancesPanel() {
     try {
       setRevealing(true);
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const client = await ensureCofheConnected(publicClient as any, walletClient);
+      const client = await ensureZamaConnected(publicClient as any, walletClient);
       let value: bigint | null = null;
       for (let i = 0; i < 10; i++) {
         try {
@@ -142,8 +143,6 @@ export function BalancesPanel() {
             break;
           }
         } catch {
-          // The relayer returns "not yet decrypted" while the threshold network
-          // is still processing — swallow and retry.
         }
         await new Promise((r) => setTimeout(r, 2500));
       }
@@ -171,9 +170,6 @@ export function BalancesPanel() {
     try {
       setWrapping(true);
 
-      // Skip the approve tx when USDC allowance already covers this wrap —
-      // saves a MetaMask popup + a full on-chain confirmation (4-8s). On the
-      // first wrap we approve max so subsequent wraps are one-tx.
       const currentAllowance = (await publicClient.readContract({
         address: addresses.USDC,
         abi: usdcAbi,
@@ -214,7 +210,7 @@ export function BalancesPanel() {
         address: addresses.cUSDC,
         abi: cUSDCAbi,
         functionName: "wrap" as const,
-        args: [amountRaw] as const,
+        args: [address, amountRaw] as const,
         account: walletClient.account!,
       };
       const wrapGas = await simulateAndGetGas(
@@ -261,19 +257,14 @@ export function BalancesPanel() {
       setUnwrapping(true);
 
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const client = await ensureCofheConnected(publicClient as any, walletClient);
+      const client = await ensureZamaConnected(publicClient as any, walletClient);
 
-      // 0) Always unwrap the whole sealed balance. Fetch the latest handle
-      //    (defeat replica lag), decrypt to get the plaintext balance, then
-      //    re-encrypt that exact value. Skips the "how much?" input entirely
-      //    and avoids the `_clampToBalance` silent-zero trap from
-      //    over-requesting.
       toast.message("Reading sealed balance");
       let latestHandle = handle;
       for (let i = 0; i < 4; i++) {
         const { data } = await refetchCUsdc();
-        const next = data as bigint | undefined;
-        if (next && next !== 0n) {
+        const next = data ? BigInt(data) : 0n;
+        if (next !== 0n) {
           latestHandle = next;
           break;
         }
@@ -294,35 +285,30 @@ export function BalancesPanel() {
             break;
           }
         } catch {
-          // still processing — retry
         }
         await new Promise((r) => setTimeout(r, 2500));
       }
       if (sealedBalance === null) throw new Error("Could not read sealed balance — retry");
       if (sealedBalance === 0n) throw new Error("Sealed balance is 0 — nothing to unwrap");
 
-      // 1) Encrypt the full sealed balance for requestUnwrap, bound to (cUSDC, buyer).
       toast.message(`Encrypting ${formatUsdc(sealedBalance, 2)} cUSDC`);
       const unwrapInput = await client.encryptAmounts(addresses.cUSDC, [
         sealedBalance,
       ]);
       const [encAmount] = unwrapInput.handles;
 
-      // 2) Submit requestUnwrap; capture the debit handle from the event so
-      //    we don't have to re-read pendingUnwraps (replica lag hits hard
-      //    right after the tx lands).
       toast.message("Requesting unwrap");
       const reqCall = {
         address: addresses.cUSDC,
         abi: cUSDCAbi,
-        functionName: "requestUnwrap" as const,
-        args: [encAmount, unwrapInput.inputProof] as const,
+        functionName: "unwrap" as const,
+        args: [address, address, encAmount, unwrapInput.inputProof] as const,
         account: walletClient.account!,
       };
       const reqGas = await simulateAndGetGas(
         publicClient,
         reqCall,
-        GAS_CEILING.cusdcRequestUnwrap,
+        GAS_CEILING.cusdcUnwrap,
       );
       const reqHash = await walletClient.writeContract({
         ...reqCall,
@@ -333,7 +319,7 @@ export function BalancesPanel() {
         hash: reqHash,
       });
       if (reqReceipt.status !== "success")
-        throw new Error("requestUnwrap reverted");
+        throw new Error("unwrap request reverted");
 
       const evt = reqReceipt.logs
         .map((l) => {
@@ -351,66 +337,47 @@ export function BalancesPanel() {
       if (!evt || !evt.args)
         throw new Error("UnwrapRequested event missing from receipt");
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const args = evt.args as any;
-      const unwrapId = args.unwrapId as bigint;
-      const debitHandle = args.encAmountHandle as bigint;
+      const unwrapRequestId = (evt.args as any).unwrapRequestId as `0x${string}`;
 
-      // 3) Decrypt the debit handle off-chain (buyer has ACL per contract).
-      toast.message("Decrypting debit");
+      toast.message("Waiting for public decryption");
       let plain: bigint | null = null;
-      for (let i = 0; i < 10; i++) {
+      let decryptionProof: `0x${string}` | null = null;
+      for (let i = 0; i < 12; i++) {
         try {
-          const result = await client.decryptHandle(
-            debitHandle,
-            addresses.cUSDC,
-          );
-          if (result !== undefined && result !== null) {
-            plain = result;
-            break;
-          }
+          const res = await client.publicDecrypt(unwrapRequestId);
+          plain = res.value;
+          decryptionProof = res.decryptionProof;
+          break;
         } catch {
-          // still processing — retry
         }
-        await new Promise((r) => setTimeout(r, 2500));
+        await new Promise((r) => setTimeout(r, 3000));
       }
-      if (plain === null)
-        throw new Error("Decryption pending — retry in a moment");
+      if (plain === null || decryptionProof === null)
+        throw new Error("Public decryption pending — retry in a moment");
 
-      // 4) Finalise. Either this wallet (recipient) or the observer may
-      //    call claimUnwrap; the observer daemon races us and whoever gets
-      //    in first wins. Treat "already claimed" as success.
-      //
-      //    Short delay + forced account sync so MetaMask catches up on
-      //    nonce/gas between the requestUnwrap mine and this send
-      //    (the SDK's EIP-712 permit signature in between perturbs its poll).
-      //    Letting the wallet derive both values itself is more robust
-      //    than passing an explicit nonce, which forces viem to also
-      //    pre-compute gas and trips MetaMask's "gas price too low" gate.
-      toast.message("Claiming unwrap");
-      await publicClient.getTransactionCount({
-        address: walletClient.account!.address,
-        blockTag: "pending",
+      toast.message("Finalizing unwrap");
+      const finCall = {
+        address: addresses.cUSDC,
+        abi: cUSDCAbi,
+        functionName: "finalizeUnwrap" as const,
+        args: [unwrapRequestId, plain, decryptionProof] as const,
+        account: walletClient.account!,
+      };
+      const finGas = await simulateAndGetGas(
+        publicClient,
+        finCall,
+        GAS_CEILING.cusdcFinalizeUnwrap,
+      );
+      const finHash = await walletClient.writeContract({
+        ...finCall,
+        chain: walletClient.chain,
+        gas: finGas,
       });
-      await new Promise((r) => setTimeout(r, 1500));
-      // try {
-      //   const claimHash = await walletClient.writeContract({
-      //     address: addresses.cUSDC,
-      //     abi: cUSDCAbi,
-      //     functionName: "claimUnwrap",
-      //     args: [unwrapId, plain],
-      //     account: walletClient.account!,
-      //     chain: walletClient.chain,
-      //   });
-      //   const claimReceipt = await publicClient.waitForTransactionReceipt({
-      //     hash: claimHash,
-      //   });
-      //   if (claimReceipt.status !== "success")
-      //     throw new Error("claimUnwrap reverted");
-      // } catch (err) {
-      //   const msg = err instanceof Error ? err.message : String(err);
-      //   if (!/already claimed/i.test(msg)) throw err;
-      //   // Observer beat us to it — funds landed anyway.
-      // }
+      const finReceipt = await publicClient.waitForTransactionReceipt({
+        hash: finHash,
+      });
+      if (finReceipt.status !== "success")
+        throw new Error("finalizeUnwrap reverted");
 
       const gained = (Number(plain) / 1e6).toFixed(2);
       toast.success(`Unwrapped ${gained} USDC`);
@@ -427,10 +394,6 @@ export function BalancesPanel() {
     }
   }
 
-  // Manual refresh with a short retry loop — Ethereum Sepolia replicas lag for a
-  // few seconds after a state change, so a single refetch often returns the
-  // same cached value. We poll up to ~6s until the data changes, then give
-  // up (the balance may genuinely not have moved).
   async function handleRefreshUsdc() {
     if (refreshingUsdc) return;
     setRefreshingUsdc(true);
@@ -449,22 +412,20 @@ export function BalancesPanel() {
   async function handleRefreshCUsdc() {
     if (refreshingCUsdc) return;
     setRefreshingCUsdc(true);
-    const before = cUSDCHandle as bigint | undefined;
+    const before = cUSDCHandle;
     try {
       // 1) Fetch the freshest handle, defeating replica lag.
       let latest: bigint | undefined = before;
       for (let i = 0; i < 4; i++) {
         const { data } = await refetchCUsdc();
-        latest = data as bigint | undefined;
+        latest = data ? BigInt(data) : 0n;
         if (latest !== before) break;
         await new Promise((r) => setTimeout(r, 1500));
       }
-      // 2) Auto-unhide: decrypt the new handle so `****` flips to the real
-      //    number. This will prompt a wallet signature if the relayer client
-      //    hasn't issued a user-decrypt authorization for this session yet.
+
       if (!latest || latest === 0n || !publicClient || !walletClient) return;
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const client = await ensureCofheConnected(publicClient as any, walletClient);
+      const client = await ensureZamaConnected(publicClient as any, walletClient);
       for (let i = 0; i < 10; i++) {
         try {
           const result = await client.decryptHandle(latest, addresses.cUSDC);
@@ -473,7 +434,6 @@ export function BalancesPanel() {
             return;
           }
         } catch {
-          // still processing — retry
         }
         await new Promise((r) => setTimeout(r, 2500));
       }
@@ -548,7 +508,7 @@ export function BalancesPanel() {
         </div>
       </motion.section>
 
-      {/* Flow arrow — overlaps the boundary between the two cards */}
+      {}
       <div className="relative h-0 z-10 flex items-center justify-center pointer-events-none">
         <div className="size-10 rounded-full bg-background border border-white/10 flex items-center justify-center shadow-sm">
           <ArrowDown className="size-4 text-sp" strokeWidth={2.2} />
@@ -645,7 +605,7 @@ export function BalancesPanel() {
                 ? "Connect your wallet to unwrap."
                 : !hasSealed
                   ? "No sealed balance to unwrap — wrap USDC first."
-                  : "Unwraps your full sealed cUSDC balance. One signature to read the balance, one tx to request, one to claim."}
+                  : "Unwraps your full sealed cUSDC balance via the official two-step flow: one tx to request, the oracle publicly decrypts, one tx to finalize."}
             </div>
           )}
 

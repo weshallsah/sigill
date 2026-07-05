@@ -1,23 +1,4 @@
-/**
- * Smoke test for a freshly deployed Sigill against a live Zama FHEVM chain.
- *
- * Confirms @fhevm/solidity contracts + @zama-fhe/relayer-sdk client interop
- * end-to-end: encrypt externalEuint64 inputs locally (productId + amount under
- * one inputProof), send quoteOrder, decode the OrderQuoted event, user-decrypt
- * expectedTotalHandle, verify the math.
- *
- *   npx hardhat run scripts/smoke-quote.ts --network eth-sepolia
- *
- * Requires Sigill + cUSDC already deployed (deployments/<network>.json) and an
- * observer registered. No on-chain spend beyond gas.
- *
- * Runs under @fhevm/hardhat-plugin (the hardhat `fhevm` object):
- *   - one fhevm.initializeCLIApi() bootstraps the relayer on a live network.
- *   - fhevm.createEncryptedInput(sigill, buyer).add64(v).encrypt() →
- *     { handles, inputProof }.
- *   - fhevm.userDecryptEuint(FhevmType.euint64, handleBytes32, sigill, buyer)
- *     reads a handle the buyer holds ACL on.
- */
+
 import hre from "hardhat";
 import { FhevmType } from "@fhevm/hardhat-plugin";
 import { getDeployment } from "../tasks/utils";
@@ -42,7 +23,6 @@ async function main() {
   const sigillAddr = getDeployment(network.name, "Sigill");
   if (!sigillAddr) throw new Error(`no Sigill deployment for ${network.name}`);
 
-  // Required once before any FHE op on a live network (relayer bootstrap).
   await fhevm.initializeCLIApi();
 
   const signers = await ethers.getSigners();
@@ -118,9 +98,8 @@ async function main() {
   }
   if (decrypted === null) throw new Error("userDecryptEuint never resolved");
 
-  // total = price + observerFee + 0.25% platform fee
   const platformFee = (AMOUNT_USDC * 25n) / 10000n;
-  // observer fee is whatever they registered with — we'll just print + sanity check
+
   const minExpected = AMOUNT_USDC + platformFee;
   console.log(`  decrypted total = ${decrypted} (${Number(decrypted) / 1e6} USDC)`);
   console.log(

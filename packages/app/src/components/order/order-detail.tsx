@@ -10,7 +10,7 @@ import { toast } from "sonner";
 
 import { addresses, sigillAbi, ORDER_STATUS } from "@/lib/contracts";
 
-import { ensureCofheConnected } from "@/lib/cofhe";
+import { ensureZamaConnected } from "@/lib/zama";
 import { shortAddr, shortHandle } from "@/lib/format";
 import { EASE_OUT } from "@/lib/motion";
 import { Identicon } from "@/components/identicon";
@@ -191,11 +191,10 @@ function RevealPanel({
     try {
       setOpening(true);
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const client = await ensureCofheConnected(publicClient as any, walletClient as any);
+      const client = await ensureZamaConnected(publicClient as any, walletClient as any);
 
       toast.message("Decrypting AES key");
-      // The AES-key handle (euint128) was allowThis'd by Sigill at fulfilment
-      // and FHE.allow'd to the buyer, so decrypt it against the Sigill address.
+
       let aesKeyValue: bigint | null = null;
       for (let i = 0; i < 10; i++) {
         try {
@@ -208,7 +207,6 @@ function RevealPanel({
             break;
           }
         } catch {
-          // still processing — retry
         }
         await new Promise((r) => setTimeout(r, 3000));
       }
@@ -443,8 +441,6 @@ function Revealed({ code }: { code: string }) {
 
 // ───── Metadata ──────────────────────────────────────────────
 
-// Format a uint64 cUSDC base-units value (6 decimals) for display.
-// Returns "X.XX cUSDC" with trailing zeros trimmed.
 function formatCusdc(value: bigint): string {
   if (value === 0n) return "0 cUSDC";
   const whole = value / 1_000_000n;
@@ -486,9 +482,6 @@ function Metadata({
   const sameParty =
     !!order && order.buyer.toLowerCase() === order.observer.toLowerCase();
 
-  // Buyer-only unseal of encPaid — the contract `FHE.allow`s the escrowed
-  // total to msg.sender at confirm time, so the buyer's wallet permit is
-  // the only key that opens it. Observer would need a different ACL grant.
   const [paid, setPaid] = useState<bigint | null>(null);
   const [unsealing, setUnsealing] = useState(false);
 
@@ -497,9 +490,8 @@ function Metadata({
     try {
       setUnsealing(true);
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const client = await ensureCofheConnected(publicClient as any, walletClient as any);
-      // Same retry shape as the AES key unseal — FHE threshold network can
-      // lag a few seconds behind the on-chain block.
+      const client = await ensureZamaConnected(publicClient as any, walletClient as any);
+
       let value: bigint | null = null;
       for (let i = 0; i < 10; i++) {
         try {
@@ -546,8 +538,7 @@ function Metadata({
         )}
       </div>
 
-      {/* Total paid — shows the encPaid handle until the buyer unseals it.
-          After unseal we display the plaintext cUSDC amount.              */}
+      {}
       <div className="px-5 py-3 border-t border-white/4 flex items-center justify-between gap-6">
         <p className="text-[10.5px] font-medium uppercase tracking-[0.08em] text-muted-foreground/45">
           Total paid

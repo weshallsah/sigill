@@ -30,14 +30,7 @@ register:
 
 setup: install deploy register
 
-# Drop Next's build cache before each run. Webpack-dev caches the cofhejs
-# WASM here, and a stale copy can desync with the live Zama testnet keys
-# producing "Error serializing public key" at cofhejs init. The
-# `webpack.experiments` block in next.config.ts is the actual fix; this
-# wipe just makes sure no pre-fix bundle is ever served on a fresh `make
-# run`. Don't try turbopack as a substitute — it crashes with
-# "indexedDB is not defined" during SSR of @walletconnect/core, and
-# emits a doubled `/_next/_next/...` asset prefix that 404s every chunk.
+# Wipe stale FHE WASM cache
 clean-next:
 	rm -rf packages/app/.next
 

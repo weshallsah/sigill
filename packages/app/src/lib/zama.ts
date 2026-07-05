@@ -1,25 +1,8 @@
 "use client";
-
-/**
- * Zama FHEVM relayer-SDK wrapper. Replaces the previous @cofhe/sdk client.
- *
- * The SDK ships a WASM bundle (TFHE) that must be loaded once via `initSDK()`
- * before `createInstance(...)` wires it to the injected wallet using the
- * prebuilt `SepoliaConfig` (Ethereum Sepolia). Everything is browser-only, so
- * this module must only ever be imported from `"use client"` components.
- *
- * Public surface (kept deliberately close to the old cofhe wrapper so call
- * sites change minimally):
- *   - `ensureCofheConnected(publicClient, walletClient)` → returns a small
- *     client object with `encryptAmounts(...)` and `decryptHandle(...)`. It is
- *     idempotent per connected address: the instance is created once, and the
- *     EIP-712 user-decrypt authorization is cached per (address, contract-set)
- *     so the wallet only prompts once per session (replacing cofhe's
- *     `getOrCreateSelfPermit`).
- */
 import { toHex } from "viem";
 import type { PublicClient, WalletClient } from "viem";
 import type { FhevmInstance } from "@zama-fhe/relayer-sdk/web";
+import { addresses } from "@/lib/contracts";
 
 // ───── singleton instance ────────────────────────────────────────────────
 
@@ -28,10 +11,6 @@ let instancePromise: Promise<FhevmInstance> | null = null;
 async function getInstance(): Promise<FhevmInstance> {
   if (!instancePromise) {
     instancePromise = (async () => {
-      // Dynamic import: the relayer-sdk web bundle touches browser-only globals
-      // (`self`, `indexedDB`, WASM) at module-evaluation time, so it must never
-      // be evaluated during SSR/static prerendering. Importing it lazily inside
-      // this browser-only code path keeps it out of the server bundle.
       const { initSDK, createInstance, SepoliaConfig } = await import(
         "@zama-fhe/relayer-sdk/web"
       );
@@ -39,11 +18,7 @@ async function getInstance(): Promise<FhevmInstance> {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const ethereum = (globalThis as any).window?.ethereum;
       if (!ethereum) throw new Error("No injected wallet found (window.ethereum).");
-      // The Zama relayer verifier/KMS contracts in SepoliaConfig only exist on
-      // Ethereum Sepolia (11155111). If the wallet is on another chain, the SDK
-      // calls eip712Domain() on addresses with no code and ethers throws
-      // BAD_DATA (value="0x"). Prompt the wallet to switch (adding the chain if
-      // it isn't known) before creating the instance.
+
       const SEPOLIA_HEX = "0xaa36a7"; // 11155111
       const chainIdHex: string = await ethereum.request({ method: "eth_chainId" });
       if (chainIdHex.toLowerCase() !== SEPOLIA_HEX) {
@@ -53,7 +28,6 @@ async function getInstance(): Promise<FhevmInstance> {
             params: [{ chainId: SEPOLIA_HEX }],
           });
         } catch (err: unknown) {
-          // 4902 = chain unknown to the wallet; add it, then it's selected.
           if ((err as { code?: number })?.code === 4902) {
             await ethereum.request({
               method: "wallet_addEthereumChain",
@@ -88,20 +62,11 @@ async function getInstance(): Promise<FhevmInstance> {
 // ───── encryption ─────────────────────────────────────────────────────────
 
 export type EncryptedBatch = {
-  /** 0x-prefixed bytes32 handles, one per added value, in add order. */
   handles: `0x${string}`[];
-  /** 0x-prefixed proof covering all handles in this batch. */
+
   inputProof: `0x${string}`;
 };
 
-/**
- * Encrypt a list of 64-bit values as a single batched input bound to
- * `(contractAddress, userAddress)`. Returns the per-value handles and the
- * single proof, ready to pass to a contract that calls
- * `FHE.fromExternal(handle, proof)`. The handles MUST be consumed by the exact
- * `contractAddress` and the tx MUST be sent by `userAddress`, or the proof
- * check fails.
- */
 async function encryptAmounts(
   contractAddress: string,
   userAddress: string,
@@ -131,14 +96,55 @@ type DecryptAuth = {
 
 let cachedAuth: DecryptAuth | null = null;
 
+const AUTH_STORAGE_PREFIX = "sigill.decryptAuth.v1.";
+
+function authStorageKey(user: string): string {
+  return AUTH_STORAGE_PREFIX + user.toLowerCase();
+}
+
+function authExpired(auth: DecryptAuth): boolean {
+  const expiresAt = auth.startTimestamp + auth.durationDays * 86_400;
+
+  return Math.floor(Date.now() / 1000) > expiresAt - 3600;
+}
+
+function loadStoredAuth(user: string): DecryptAuth | null {
+  try {
+    const raw = globalThis.localStorage?.getItem(authStorageKey(user));
+    if (!raw) return null;
+    const auth = JSON.parse(raw) as DecryptAuth;
+    if (authExpired(auth)) {
+      globalThis.localStorage?.removeItem(authStorageKey(user));
+      return null;
+    }
+    return auth;
+  } catch {
+    return null;
+  }
+}
+
+function storeAuth(auth: DecryptAuth) {
+  try {
+    globalThis.localStorage?.setItem(authStorageKey(auth.user), JSON.stringify(auth));
+  } catch {
+  }
+}
+
 function authCovers(auth: DecryptAuth, user: string, contracts: string[]): boolean {
   if (auth.user.toLowerCase() !== user.toLowerCase()) return false;
+  if (authExpired(auth)) return false;
   const have = auth.contracts.map((c) => c.toLowerCase());
   return contracts.every((c) => have.includes(c.toLowerCase()));
 }
 
-/** Clears the cached decryption authorization (e.g. on account/network change). */
 export function resetDecryptAuth() {
+  if (cachedAuth) {
+    try {
+      globalThis.localStorage?.removeItem(authStorageKey(cachedAuth.user));
+    } catch {
+      /* ignore */
+    }
+  }
   cachedAuth = null;
 }
 
@@ -149,14 +155,18 @@ async function getAuth(
 ): Promise<DecryptAuth> {
   if (cachedAuth && authCovers(cachedAuth, user, contracts)) return cachedAuth;
 
+  const stored = loadStoredAuth(user);
+  if (stored && authCovers(stored, user, contracts)) {
+    cachedAuth = stored;
+    return stored;
+  }
+
   const instance = await getInstance();
   const { publicKey, privateKey } = instance.generateKeypair();
   const startTimestamp = Math.floor(Date.now() / 1000);
   const durationDays = 365;
   const eip712 = instance.createEIP712(publicKey, contracts, startTimestamp, durationDays);
 
-  // Sign ONLY the UserDecryptRequestVerification type so viem doesn't re-encode
-  // the EIP712Domain into the typed-data hash.
   const signature = await walletClient.signTypedData({
     account: user,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -182,21 +192,14 @@ async function getAuth(
     startTimestamp,
     durationDays,
   };
+  storeAuth(cachedAuth);
   return cachedAuth;
 }
 
-/** Convert a uint256/bigint ciphertext handle to the 0x bytes32 hex form. */
 export function handleToBytes32(v: bigint | string | number): `0x${string}` {
   return ("0x" + BigInt(v).toString(16).padStart(64, "0")) as `0x${string}`;
 }
 
-/**
- * Decrypt a single ciphertext handle the connected user is ACL-authorized for.
- * @param handle      the ciphertext handle (uint256/bigint from event/view).
- * @param contractAddress the contract that holds (allowThis'd) the handle —
- *                    Sigill for order/quote handles, cUSDC for balances/allowances.
- * @param walletClient connected wallet, used for the one-time EIP-712 signature.
- */
 async function decryptHandle(
   handle: bigint,
   contractAddress: string,
@@ -206,7 +209,12 @@ async function decryptHandle(
   if (!user) throw new Error("wallet not connected");
 
   const instance = await getInstance();
-  const contracts = [contractAddress];
+
+  const contracts: string[] = [];
+  for (const a of [addresses.sigill, addresses.cUSDC, contractAddress]) {
+    if (!/^0x[0-9a-fA-F]{40}$/.test(a)) continue;
+    if (!contracts.some((c) => c.toLowerCase() === a.toLowerCase())) contracts.push(a);
+  }
   const auth = await getAuth(walletClient, user, contracts);
   const handleHex = handleToBytes32(handle);
 
@@ -224,43 +232,56 @@ async function decryptHandle(
   return BigInt(out[handleHex] as string | number | bigint);
 }
 
+// ───── public decryption (unwrap finalize) ─────────────────────────────────
+
+export type PublicDecryption = {
+  /** Cleartext value of the handle. */
+  value: bigint;
+
+  decryptionProof: `0x${string}`;
+};
+
+async function publicDecryptHandle(
+  handle: `0x${string}`,
+): Promise<PublicDecryption> {
+  const instance = await getInstance();
+  const results = await instance.publicDecrypt([handle]);
+  const out = results.clearValues as Record<string, string | number | bigint | boolean>;
+  const raw = out[handle];
+  if (raw === undefined) throw new Error("public decryption returned no value");
+  return { value: BigInt(raw as string | number | bigint), decryptionProof: results.decryptionProof };
+}
+
 // ───── client facade ───────────────────────────────────────────────────────
 
 export type ZamaClient = {
   /** Address this client is connected for. */
   address: `0x${string}`;
-  /** Encrypt 64-bit values as one batched input bound to (contract, user). */
+
   encryptAmounts: (
     contractAddress: string,
     values: bigint[],
   ) => Promise<EncryptedBatch>;
-  /** Decrypt a handle the user is ACL-authorized for, on `contractAddress`. */
+
   decryptHandle: (
     handle: bigint,
     contractAddress: string,
   ) => Promise<bigint>;
+
+  publicDecrypt: (handle: `0x${string}`) => Promise<PublicDecryption>;
 };
 
 let connectedFor: string | null = null;
 
-/**
- * Connects the singleton FHEVM instance and returns a small client facade.
- * Idempotent per address — repeated calls for the same wallet reuse the
- * instance + cached decrypt authorization. The `publicClient` arg is kept for
- * call-site signature compatibility with the old cofhe wrapper; the SDK reads
- * the network through `window.ethereum` directly.
- */
-export async function ensureCofheConnected(
+export async function ensureZamaConnected(
   _publicClient: PublicClient,
   walletClient: WalletClient,
 ): Promise<ZamaClient> {
   const address = walletClient.account?.address;
   if (!address) throw new Error("wallet not connected");
 
-  // Force the instance to be created (loads WASM, fetches keys).
   await getInstance();
   if (connectedFor !== address) {
-    // New wallet — drop any cached decrypt authorization from a prior account.
     resetDecryptAuth();
     connectedFor = address;
   }
@@ -271,5 +292,6 @@ export async function ensureCofheConnected(
       encryptAmounts(contractAddress, address, values),
     decryptHandle: (handle, contractAddress) =>
       decryptHandle(handle, contractAddress, walletClient),
+    publicDecrypt: (handle) => publicDecryptHandle(handle),
   };
 }

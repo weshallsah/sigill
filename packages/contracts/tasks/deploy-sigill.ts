@@ -2,61 +2,38 @@ import { task } from 'hardhat/config'
 import { HardhatRuntimeEnvironment } from 'hardhat/types'
 import { saveDeployment } from './utils'
 
-task('deploy-sigill', 'Deploy ConfidentialERC20 (cUSDC) + Sigill').setAction(
+const OFFICIAL_CUSDC_SEPOLIA = '0x7c5BF43B851c1dff1a4feE8dB225b87f2C223639'
+
+task('deploy-sigill', 'Deploy Sigill against the official Zama cUSDC wrapper').setAction(
 	async (_, hre: HardhatRuntimeEnvironment) => {
 		const { ethers, network } = hre
 
-		// The @fhevm/hardhat-plugin only auto-initializes on its own built-in
-		// tasks; a custom task must initialize the FHEVM CLI API itself before
-		// deploying any FHE contract, or the provider hooks throw
-		// "The Hardhat Fhevm plugin is not initialized."
 		await (hre as any).fhevm.initializeCLIApi()
 
 		const [deployer] = await ethers.getSigners()
 		console.log(`Deploying to ${network.name} with ${deployer.address}`)
 
-		const usdcAddress = process.env.USDC_ADDRESS
-		if (!usdcAddress) {
-			throw new Error(
-				'USDC_ADDRESS env var required. Circle USDC on Ethereum Sepolia: 0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238 (or deploy MockUSDC via `hardhat deploy-usdc`)'
-			)
-		}
-		console.log(`Using USDC at ${usdcAddress}`)
+		// CUSDC_ADDRESS for a different registry pair.
+		const cUSDCAddress = process.env.CUSDC_ADDRESS ?? OFFICIAL_CUSDC_SEPOLIA
+		console.log(`Using official cUSDC wrapper at ${cUSDCAddress}`)
 
-		// Trusted unwrapper (owner of the Threshold-Network-replacement role).
-		// Defaults to OBSERVER_PRIVATE_KEY's address since the observer is
-		// already a trust anchor in the Sigill flow.
-		const signers = await ethers.getSigners()
-		const unwrapperAddress =
-			process.env.UNWRAPPER_ADDRESS ??
-			(signers.length > 1 ? signers[1].address : signers[0].address)
-		console.log(`Unwrapper: ${unwrapperAddress}`)
-
-		console.log('Deploying ConfidentialERC20 (cUSDC)...')
-		const CFactory = await ethers.getContractFactory('ConfidentialERC20')
-		const cUSDC = await CFactory.deploy(
-			usdcAddress,
-			unwrapperAddress,
-			'Confidential USDC',
-			'cUSDC'
+		const wrapper = await ethers.getContractAt(
+			['function underlying() view returns (address)'],
+			cUSDCAddress
 		)
-		await cUSDC.waitForDeployment()
-		const cUSDCAddress = await cUSDC.getAddress()
-		saveDeployment(network.name, 'ConfidentialERC20', cUSDCAddress)
-		console.log(`  cUSDC: ${cUSDCAddress}`)
+		const usdcAddress: string = await wrapper.underlying()
+		console.log(`  underlying USDC: ${usdcAddress}`)
 
 		console.log('Deploying Sigill...')
 		const SigillFactory = await ethers.getContractFactory('Sigill')
 		const sigill = await SigillFactory.deploy(cUSDCAddress)
 		await sigill.waitForDeployment()
 		const sigillAddress = await sigill.getAddress()
+		saveDeployment(network.name, 'ConfidentialERC20', cUSDCAddress)
+		saveDeployment(network.name, 'MockUSDC', usdcAddress)
 		saveDeployment(network.name, 'Sigill', sigillAddress)
 		console.log(`  Sigill: ${sigillAddress}`)
 
-		// Seed the product catalogue. quoteOrder reverts on an unknown product,
-		// so without this the buy wizard can't place its first order. The IDs
-		// here mirror PRODUCTS in packages/app/src/lib/contracts.ts. Override
-		// with PRODUCT_IDS=1,2,3 in the env to deploy a different set.
 		const productIds = (process.env.PRODUCT_IDS ?? '1,2,3')
 			.split(',')
 			.map((s) => s.trim())
